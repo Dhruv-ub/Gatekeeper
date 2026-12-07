@@ -48,6 +48,9 @@ func NewRouter(cfg config.Config, logger *slog.Logger, deps Dependencies) (http.
 	r := chi.NewRouter()
 	r.Use(chimiddleware.RequestID)
 	r.Use(chimiddleware.RealIP)
+	if cfg.InstanceID != "" {
+		r.Use(instanceHeaderMiddleware(cfg.InstanceID))
+	}
 	r.Use(middleware.RequestLogger(logger))
 	r.Use(chimiddleware.Recoverer)
 
@@ -76,7 +79,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger, deps Dependencies) (http.
 		}))
 	}
 
-	r.Get("/health", handleHealth(deps.RedisHealth, logger))
+	r.Get("/health", handleHealth(cfg.InstanceID, deps.RedisHealth, logger))
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/status", handleStatus(cfg, rateLimitActive, startedAt, logger))
 		r.Get("/test", handleTest(logger))
@@ -136,12 +139,22 @@ func Run(ctx context.Context, srv *http.Server, shutdownTimeout time.Duration, l
 	}
 }
 
-func handleHealth(redisHealth HealthChecker, logger *slog.Logger) http.HandlerFunc {
+func instanceHeaderMiddleware(instanceID string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Gatekeeper-Instance", instanceID)
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func handleHealth(instanceID string, redisHealth HealthChecker, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		payload := map[string]any{
-			"status":    "ok",
-			"service":   serviceName,
-			"timestamp": time.Now().UTC().Format(time.RFC3339),
+			"status":      "ok",
+			"service":     serviceName,
+			"instance_id": instanceID,
+			"timestamp":   time.Now().UTC().Format(time.RFC3339),
 		}
 		statusCode := http.StatusOK
 
@@ -163,11 +176,12 @@ func handleHealth(redisHealth HealthChecker, logger *slog.Logger) http.HandlerFu
 func handleStatus(cfg config.Config, rateLimitActive bool, startedAt time.Time, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"status":  "running",
-			"service": serviceName,
-			"version": "v1",
-			"env":     cfg.Env,
-			"uptime":  time.Since(startedAt).Round(time.Millisecond).String(),
+			"status":      "running",
+			"service":     serviceName,
+			"instance_id": cfg.InstanceID,
+			"version":     "v1",
+			"env":         cfg.Env,
+			"uptime":      time.Since(startedAt).Round(time.Millisecond).String(),
 			"rate_limiting": map[string]any{
 				"enabled":        rateLimitActive,
 				"algorithm":      cfg.RateLimitAlgorithm,

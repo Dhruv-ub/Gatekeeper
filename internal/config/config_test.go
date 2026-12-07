@@ -20,6 +20,7 @@ func TestLoadFromLookup(t *testing.T) {
 			want: Config{
 				Env:                    "development",
 				LogLevel:               slog.LevelInfo,
+				InstanceID:             defaultInstanceID(),
 				GatewayHost:            "0.0.0.0",
 				GatewayPort:            8080,
 				GatewayReadTimeout:     10 * time.Second,
@@ -37,6 +38,7 @@ func TestLoadFromLookup(t *testing.T) {
 				RedisWriteTimeout:      3 * time.Second,
 				RedisPoolTimeout:       4 * time.Second,
 				RedisOpTimeout:         2 * time.Second,
+				RedisMaxRetries:        1,
 				RateLimitEnabled:       true,
 				RateLimitAlgorithm:     "token_bucket",
 				RateLimitDefaultLimit:  100,
@@ -50,6 +52,7 @@ func TestLoadFromLookup(t *testing.T) {
 			env: map[string]string{
 				"GATEKEEPER_ENV":            "production",
 				"LOG_LEVEL":                 "debug",
+				"GATEWAY_INSTANCE_ID":       "gw-edge-02",
 				"GATEWAY_HOST":              "127.0.0.1",
 				"GATEWAY_PORT":              "9090",
 				"GATEWAY_READ_TIMEOUT":      "5s",
@@ -69,6 +72,7 @@ func TestLoadFromLookup(t *testing.T) {
 				"REDIS_WRITE_TIMEOUT":       "1s",
 				"REDIS_POOL_TIMEOUT":        "2s",
 				"REDIS_OP_TIMEOUT":          "500ms",
+				"REDIS_MAX_RETRIES":         "3",
 				"RATE_LIMIT_ENABLED":        "true",
 				"RATE_LIMIT_ALGORITHM":      "sliding_window",
 				"RATE_LIMIT_DEFAULT_RPS":    "50",
@@ -80,6 +84,7 @@ func TestLoadFromLookup(t *testing.T) {
 			want: Config{
 				Env:                    "production",
 				LogLevel:               slog.LevelDebug,
+				InstanceID:             "gw-edge-02",
 				GatewayHost:            "127.0.0.1",
 				GatewayPort:            9090,
 				GatewayReadTimeout:     5 * time.Second,
@@ -102,6 +107,7 @@ func TestLoadFromLookup(t *testing.T) {
 				RedisWriteTimeout:      1 * time.Second,
 				RedisPoolTimeout:       2 * time.Second,
 				RedisOpTimeout:         500 * time.Millisecond,
+				RedisMaxRetries:        3,
 				RateLimitEnabled:       true,
 				RateLimitAlgorithm:     "sliding_window",
 				RateLimitDefaultLimit:  50,
@@ -172,6 +178,11 @@ func TestLoadFromLookup(t *testing.T) {
 		{
 			name:    "non-positive redis op timeout",
 			env:     map[string]string{"REDIS_OP_TIMEOUT": "0s"},
+			wantErr: true,
+		},
+		{
+			name:    "negative redis max retries",
+			env:     map[string]string{"REDIS_MAX_RETRIES": "-1"},
 			wantErr: true,
 		},
 		{

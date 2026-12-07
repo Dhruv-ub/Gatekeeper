@@ -38,11 +38,15 @@ func NewClient(cfg config.Config) (*Client, error) {
 	if cfg.RedisOpTimeout <= 0 {
 		return nil, fmt.Errorf("redis operation timeout %v must be positive", cfg.RedisOpTimeout)
 	}
+	if cfg.RedisMaxRetries < 0 {
+		return nil, fmt.Errorf("redis max retries %d must be non-negative", cfg.RedisMaxRetries)
+	}
 
 	rdb := goredis.NewClient(&goredis.Options{
 		Addr:            cfg.RedisAddr,
 		Password:        cfg.RedisPassword,
 		DB:              cfg.RedisDB,
+		MaxRetries:      cfg.RedisMaxRetries,
 		PoolSize:        cfg.RedisPoolSize,
 		MinIdleConns:    cfg.RedisMinIdleConns,
 		PoolTimeout:     cfg.RedisPoolTimeout,

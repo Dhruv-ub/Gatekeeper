@@ -2,6 +2,8 @@ package ratelimit
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"sync/atomic"
 	"time"
@@ -51,6 +53,7 @@ return {1, remaining, reset_ms, 0}
 type SlidingWindowLimiter struct {
 	runner        ScriptRunner
 	defaultPolicy Policy
+	instanceTag   string
 	seq           atomic.Uint64
 	now           func() time.Time // nil uses Redis server TIME; non-nil is used for deterministic tests.
 }
@@ -63,6 +66,7 @@ func NewSlidingWindowLimiter(runner ScriptRunner, defaultPolicy Policy) (*Slidin
 	return &SlidingWindowLimiter{
 		runner:        runner,
 		defaultPolicy: defaultPolicy,
+		instanceTag:   newInstanceTag(),
 	}, nil
 }
 
@@ -100,7 +104,8 @@ func (l *SlidingWindowLimiter) AllowDecision(ctx context.Context, key string, po
 		nowMS = 0 // Instructs Lua script to use Redis server TIME.
 	}
 
-	member := fmt.Sprintf("%d-%d", now.UnixNano(), l.seq.Add(1))
+	// Include per-instance tag so concurrent requests across instances never collide on ZSET member IDs.
+	member := fmt.Sprintf("%s-%d-%d", l.instanceTag, now.UnixNano(), l.seq.Add(1))
 	res, err := l.runner.EvalScript(
 		ctx,
 		slidingWindowScript,
@@ -114,4 +119,12 @@ func (l *SlidingWindowLimiter) AllowDecision(ctx context.Context, key string, po
 		return Decision{}, err
 	}
 	return parseScriptDecision(res, now, policy.Limit, policy, AlgorithmSlidingWindow)
+}
+
+func newInstanceTag() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("inst-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
 }

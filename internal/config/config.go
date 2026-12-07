@@ -29,6 +29,7 @@ type RateLimitPolicyConfig struct {
 type Config struct {
 	Env                    string
 	LogLevel               slog.Level
+	InstanceID             string
 	GatewayHost            string
 	GatewayPort            int
 	GatewayReadTimeout     time.Duration
@@ -49,6 +50,7 @@ type Config struct {
 	RedisWriteTimeout time.Duration
 	RedisPoolTimeout  time.Duration
 	RedisOpTimeout    time.Duration
+	RedisMaxRetries   int
 
 	RateLimitEnabled       bool
 	RateLimitAlgorithm     string
@@ -67,6 +69,7 @@ func Load() (Config, error) {
 func loadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	cfg := Config{
 		Env:           getString(lookup, "GATEKEEPER_ENV", "development"),
+		InstanceID:    getString(lookup, "GATEWAY_INSTANCE_ID", defaultInstanceID()),
 		GatewayHost:   getString(lookup, "GATEWAY_HOST", "0.0.0.0"),
 		RedisAddr:     getString(lookup, "REDIS_ADDR", "localhost:6379"),
 		RedisPassword: getRawString(lookup, "REDIS_PASSWORD", ""),
@@ -157,6 +160,12 @@ func loadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	if cfg.RedisOpTimeout, err = getPositiveDuration(lookup, "REDIS_OP_TIMEOUT", 2*time.Second); err != nil {
 		return Config{}, err
 	}
+	if cfg.RedisMaxRetries, err = getInt(lookup, "REDIS_MAX_RETRIES", 1); err != nil {
+		return Config{}, err
+	}
+	if cfg.RedisMaxRetries < 0 {
+		return Config{}, fmt.Errorf("invalid REDIS_MAX_RETRIES %d: must be non-negative", cfg.RedisMaxRetries)
+	}
 
 	if cfg.RateLimitEnabled, err = getBool(lookup, "RATE_LIMIT_ENABLED", true); err != nil {
 		return Config{}, err
@@ -205,6 +214,14 @@ func loadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 // Addr returns the host:port listen address for the gateway server.
 func (c Config) Addr() string {
 	return net.JoinHostPort(c.GatewayHost, strconv.Itoa(c.GatewayPort))
+}
+
+func defaultInstanceID() string {
+	host, err := os.Hostname()
+	if err != nil || strings.TrimSpace(host) == "" {
+		return "gateway"
+	}
+	return strings.TrimSpace(host)
 }
 
 func validateAlgorithm(algo string) error {

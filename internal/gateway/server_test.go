@@ -27,6 +27,7 @@ func testConfig() config.Config {
 	return config.Config{
 		Env:                    "test",
 		LogLevel:               slog.LevelInfo,
+		InstanceID:             "gateway-test",
 		GatewayHost:            "127.0.0.1",
 		GatewayPort:            0,
 		GatewayReadTimeout:     5 * time.Second,
@@ -60,8 +61,9 @@ func TestGatewayEndpoints(t *testing.T) {
 			path:       "/health",
 			wantStatus: http.StatusOK,
 			wantFields: map[string]string{
-				"status":  "ok",
-				"service": "gatekeeper-gateway",
+				"status":      "ok",
+				"service":     "gatekeeper-gateway",
+				"instance_id": "gateway-test",
 			},
 		},
 		{
@@ -70,10 +72,11 @@ func TestGatewayEndpoints(t *testing.T) {
 			path:       "/api/v1/status",
 			wantStatus: http.StatusOK,
 			wantFields: map[string]string{
-				"status":  "running",
-				"service": "gatekeeper-gateway",
-				"version": "v1",
-				"env":     "test",
+				"status":      "running",
+				"service":     "gatekeeper-gateway",
+				"instance_id": "gateway-test",
+				"version":     "v1",
+				"env":         "test",
 			},
 		},
 		{

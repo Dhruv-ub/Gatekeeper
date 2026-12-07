@@ -14,5 +14,69 @@ services:
       retries: 5
     restart: unless-stopped
 
+  gateway-1:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile
+    container_name: gatekeeper-gateway-1
+    profiles: ["cluster"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      GATEKEEPER_ENV: ${GATEKEEPER_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      GATEWAY_INSTANCE_ID: gateway-1
+      GATEWAY_HOST: 0.0.0.0
+      GATEWAY_PORT: 8080
+      REDIS_ADDR: redis:6379
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_ALGORITHM: ${RATE_LIMIT_ALGORITHM:-token_bucket}
+      RATE_LIMIT_DEFAULT_RPS: ${RATE_LIMIT_DEFAULT_RPS:-100}
+      RATE_LIMIT_DEFAULT_WINDOW: ${RATE_LIMIT_DEFAULT_WINDOW:-1s}
+      RATE_LIMIT_DEFAULT_BURST: ${RATE_LIMIT_DEFAULT_BURST:-200}
+      RATE_LIMIT_FAIL_OPEN: ${RATE_LIMIT_FAIL_OPEN:-true}
+      RATE_LIMIT_USER_POLICIES: ${RATE_LIMIT_USER_POLICIES:-}
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  gateway-2:
+    build:
+      context: ..
+      dockerfile: deployments/Dockerfile
+    container_name: gatekeeper-gateway-2
+    profiles: ["cluster"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      GATEKEEPER_ENV: ${GATEKEEPER_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      GATEWAY_INSTANCE_ID: gateway-2
+      GATEWAY_HOST: 0.0.0.0
+      GATEWAY_PORT: 8080
+      REDIS_ADDR: redis:6379
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_ALGORITHM: ${RATE_LIMIT_ALGORITHM:-token_bucket}
+      RATE_LIMIT_DEFAULT_RPS: ${RATE_LIMIT_DEFAULT_RPS:-100}
+      RATE_LIMIT_DEFAULT_WINDOW: ${RATE_LIMIT_DEFAULT_WINDOW:-1s}
+      RATE_LIMIT_DEFAULT_BURST: ${RATE_LIMIT_DEFAULT_BURST:-200}
+      RATE_LIMIT_FAIL_OPEN: ${RATE_LIMIT_FAIL_OPEN:-true}
+      RATE_LIMIT_USER_POLICIES: ${RATE_LIMIT_USER_POLICIES:-}
+    ports:
+      - "8082:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
 volumes:
   redis_data:

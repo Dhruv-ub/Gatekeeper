@@ -30,7 +30,7 @@ func run() error {
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
 		Level: cfg.LogLevel,
-	}))
+	})).With(slog.String("instance_id", cfg.InstanceID))
 
 	redisClient, err := redis.NewClient(cfg)
 	if err != nil {
