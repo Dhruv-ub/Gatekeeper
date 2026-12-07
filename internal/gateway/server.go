@@ -15,14 +15,20 @@ import (
 
 	"github.com/Dhruv-ub/gatekeeper/internal/config"
 	"github.com/Dhruv-ub/gatekeeper/internal/middleware"
+	"github.com/Dhruv-ub/gatekeeper/internal/proxy"
 )
 
 const serviceName = "gatekeeper-gateway"
 
-// NewRouter builds the Chi router with middleware and Phase 1 HTTP endpoints.
-func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
+// NewRouter builds the Chi router with middleware, built-in endpoints, and optional reverse proxy routing.
+func NewRouter(cfg config.Config, logger *slog.Logger) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
+	}
+
+	proxyRouter, err := proxy.NewRouter(cfg.UpstreamRoutes, cfg.UpstreamURL, cfg.GatewayUpstreamTimeout, logger)
+	if err != nil {
+		return nil, fmt.Errorf("configure upstream proxy router: %w", err)
 	}
 
 	startedAt := time.Now().UTC()
@@ -39,7 +45,11 @@ func NewRouter(cfg config.Config, logger *slog.Logger) http.Handler {
 		r.Get("/test", handleTest(logger))
 	})
 
-	return r
+	if proxyRouter.HasRoutes() {
+		r.NotFound(proxyRouter.ServeHTTP)
+	}
+
+	return r, nil
 }
 
 // NewHTTPServer constructs an http.Server configured with timeouts from cfg.

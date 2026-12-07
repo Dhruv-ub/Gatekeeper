@@ -30,7 +30,10 @@ func run() error {
 		Level: cfg.LogLevel,
 	}))
 
-	router := gateway.NewRouter(cfg, logger)
+	router, err := gateway.NewRouter(cfg, logger)
+	if err != nil {
+		return fmt.Errorf("init router: %w", err)
+	}
 	srv := gateway.NewHTTPServer(cfg, router)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

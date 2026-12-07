@@ -24,6 +24,7 @@ func testConfig() config.Config {
 		GatewayWriteTimeout:    5 * time.Second,
 		GatewayIdleTimeout:     10 * time.Second,
 		GatewayShutdownTimeout: 2 * time.Second,
+		GatewayUpstreamTimeout: 2 * time.Second,
 	}
 }
 
@@ -32,7 +33,10 @@ func discardLogger() *slog.Logger {
 }
 
 func TestGatewayEndpoints(t *testing.T) {
-	router := NewRouter(testConfig(), discardLogger())
+	router, err := NewRouter(testConfig(), discardLogger())
+	if err != nil {
+		t.Fatalf("NewRouter returned unexpected error: %v", err)
+	}
 
 	tests := []struct {
 		name       string
@@ -127,7 +131,11 @@ func TestRunGracefulShutdown(t *testing.T) {
 	_ = ln.Close()
 
 	cfg := testConfig()
-	srv := NewHTTPServer(cfg, NewRouter(cfg, discardLogger()))
+	router, err := NewRouter(cfg, discardLogger())
+	if err != nil {
+		t.Fatalf("NewRouter returned unexpected error: %v", err)
+	}
+	srv := NewHTTPServer(cfg, router)
 	srv.Addr = addr
 
 	ctx, cancel := context.WithCancel(context.Background())

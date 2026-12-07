@@ -5,11 +5,18 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// RouteConfig maps a URL path prefix to a downstream service base URL.
+type RouteConfig struct {
+	Prefix string
+	Target string
+}
 
 // Config holds runtime settings for the Gatekeeper HTTP gateway.
 type Config struct {
@@ -21,6 +28,9 @@ type Config struct {
 	GatewayWriteTimeout    time.Duration
 	GatewayIdleTimeout     time.Duration
 	GatewayShutdownTimeout time.Duration
+	GatewayUpstreamTimeout time.Duration
+	UpstreamURL            string
+	UpstreamRoutes         []RouteConfig
 }
 
 // Load reads configuration from environment variables, falling back to safe defaults.
@@ -62,6 +72,26 @@ func loadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	if cfg.GatewayShutdownTimeout, err = getPositiveDuration(lookup, "GATEWAY_SHUTDOWN_TIMEOUT", 10*time.Second); err != nil {
 		return Config{}, err
 	}
+	if cfg.GatewayUpstreamTimeout, err = getPositiveDuration(lookup, "GATEWAY_UPSTREAM_TIMEOUT", 10*time.Second); err != nil {
+		return Config{}, err
+	}
+
+	upstreamURL := getString(lookup, "UPSTREAM_URL", "")
+	if upstreamURL != "" {
+		if err := validateHTTPURL(upstreamURL); err != nil {
+			return Config{}, fmt.Errorf("invalid UPSTREAM_URL %q: %w", upstreamURL, err)
+		}
+		cfg.UpstreamURL = upstreamURL
+	}
+
+	routesRaw := getString(lookup, "UPSTREAM_ROUTES", "")
+	if routesRaw != "" {
+		routes, err := parseUpstreamRoutes(routesRaw)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid UPSTREAM_ROUTES: %w", err)
+		}
+		cfg.UpstreamRoutes = routes
+	}
 
 	return cfg, nil
 }
@@ -69,6 +99,45 @@ func loadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 // Addr returns the host:port listen address for the gateway server.
 func (c Config) Addr() string {
 	return net.JoinHostPort(c.GatewayHost, strconv.Itoa(c.GatewayPort))
+}
+
+func parseUpstreamRoutes(raw string) ([]RouteConfig, error) {
+	entries := strings.Split(raw, ",")
+	routes := make([]RouteConfig, 0, len(entries))
+	for _, entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		prefix, target, ok := strings.Cut(entry, "=")
+		if !ok {
+			return nil, fmt.Errorf("route %q must be formatted as prefix=url", entry)
+		}
+		prefix = strings.TrimSpace(prefix)
+		target = strings.TrimSpace(target)
+		if prefix == "" || !strings.HasPrefix(prefix, "/") {
+			return nil, fmt.Errorf("route prefix %q must start with '/'", prefix)
+		}
+		if err := validateHTTPURL(target); err != nil {
+			return nil, fmt.Errorf("route %q target %q: %w", prefix, target, err)
+		}
+		routes = append(routes, RouteConfig{
+			Prefix: prefix,
+			Target: target,
+		})
+	}
+	return routes, nil
+}
+
+func validateHTTPURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("must be a valid http or https URL with host")
+	}
+	return nil
 }
 
 func getString(lookup func(string) (string, bool), key, fallback string) string {
