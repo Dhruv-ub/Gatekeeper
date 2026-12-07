@@ -20,8 +20,13 @@ import (
 
 const serviceName = "gatekeeper-gateway"
 
+// HealthChecker verifies external dependency readiness (such as Redis).
+type HealthChecker interface {
+	HealthCheck(ctx context.Context) error
+}
+
 // NewRouter builds the Chi router with middleware, built-in endpoints, and optional reverse proxy routing.
-func NewRouter(cfg config.Config, logger *slog.Logger) (http.Handler, error) {
+func NewRouter(cfg config.Config, logger *slog.Logger, redisHealth HealthChecker) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -39,7 +44,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger) (http.Handler, error) {
 	r.Use(middleware.RequestLogger(logger))
 	r.Use(chimiddleware.Recoverer)
 
-	r.Get("/health", handleHealth(logger))
+	r.Get("/health", handleHealth(redisHealth, logger))
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/status", handleStatus(cfg.Env, startedAt, logger))
 		r.Get("/test", handleTest(logger))
@@ -99,13 +104,27 @@ func Run(ctx context.Context, srv *http.Server, shutdownTimeout time.Duration, l
 	}
 }
 
-func handleHealth(logger *slog.Logger) http.HandlerFunc {
+func handleHealth(redisHealth HealthChecker, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{
+		payload := map[string]any{
 			"status":    "ok",
 			"service":   serviceName,
 			"timestamp": time.Now().UTC().Format(time.RFC3339),
-		}, logger)
+		}
+		statusCode := http.StatusOK
+
+		if redisHealth != nil {
+			if err := redisHealth.HealthCheck(r.Context()); err != nil {
+				logger.Error("redis health check failed", slog.Any("error", err))
+				statusCode = http.StatusServiceUnavailable
+				payload["status"] = "degraded"
+				payload["checks"] = map[string]string{"redis": "unavailable"}
+			} else {
+				payload["checks"] = map[string]string{"redis": "ok"}
+			}
+		}
+
+		writeJSON(w, statusCode, payload, logger)
 	}
 }
 

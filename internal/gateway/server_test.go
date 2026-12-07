@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -13,6 +14,14 @@ import (
 
 	"github.com/Dhruv-ub/gatekeeper/internal/config"
 )
+
+type stubHealthChecker struct {
+	err error
+}
+
+func (s stubHealthChecker) HealthCheck(context.Context) error {
+	return s.err
+}
 
 func testConfig() config.Config {
 	return config.Config{
@@ -33,7 +42,7 @@ func discardLogger() *slog.Logger {
 }
 
 func TestGatewayEndpoints(t *testing.T) {
-	router, err := NewRouter(testConfig(), discardLogger())
+	router, err := NewRouter(testConfig(), discardLogger(), nil)
 	if err != nil {
 		t.Fatalf("NewRouter returned unexpected error: %v", err)
 	}
@@ -121,6 +130,62 @@ func TestGatewayEndpoints(t *testing.T) {
 	}
 }
 
+func TestGatewayHealthWithRedisChecker(t *testing.T) {
+	tests := []struct {
+		name           string
+		checker        HealthChecker
+		wantStatusCode int
+		wantStatus     string
+		wantRedisCheck string
+	}{
+		{
+			name:           "healthy redis returns 200 ok",
+			checker:        stubHealthChecker{err: nil},
+			wantStatusCode: http.StatusOK,
+			wantStatus:     "ok",
+			wantRedisCheck: "ok",
+		},
+		{
+			name:           "unhealthy redis returns 503 degraded",
+			checker:        stubHealthChecker{err: errors.New("connection refused")},
+			wantStatusCode: http.StatusServiceUnavailable,
+			wantStatus:     "degraded",
+			wantRedisCheck: "unavailable",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			router, err := NewRouter(testConfig(), discardLogger(), tc.checker)
+			if err != nil {
+				t.Fatalf("NewRouter failed: %v", err)
+			}
+
+			req := httptest.NewRequest(http.MethodGet, "/health", nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatusCode {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatusCode)
+			}
+
+			var body struct {
+				Status string            `json:"status"`
+				Checks map[string]string `json:"checks"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("invalid JSON: %v", err)
+			}
+			if body.Status != tc.wantStatus {
+				t.Errorf("body.status = %q, want %q", body.Status, tc.wantStatus)
+			}
+			if body.Checks["redis"] != tc.wantRedisCheck {
+				t.Errorf("checks.redis = %q, want %q", body.Checks["redis"], tc.wantRedisCheck)
+			}
+		})
+	}
+}
+
 func TestRunGracefulShutdown(t *testing.T) {
 	// Reserve an ephemeral free port so ListenAndServe does not collide.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -131,7 +196,7 @@ func TestRunGracefulShutdown(t *testing.T) {
 	_ = ln.Close()
 
 	cfg := testConfig()
-	router, err := NewRouter(cfg, discardLogger())
+	router, err := NewRouter(cfg, discardLogger(), nil)
 	if err != nil {
 		t.Fatalf("NewRouter returned unexpected error: %v", err)
 	}

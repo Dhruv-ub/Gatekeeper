@@ -31,6 +31,17 @@ type Config struct {
 	GatewayUpstreamTimeout time.Duration
 	UpstreamURL            string
 	UpstreamRoutes         []RouteConfig
+
+	RedisAddr         string
+	RedisPassword     string
+	RedisDB           int
+	RedisPoolSize     int
+	RedisMinIdleConns int
+	RedisDialTimeout  time.Duration
+	RedisReadTimeout  time.Duration
+	RedisWriteTimeout time.Duration
+	RedisPoolTimeout  time.Duration
+	RedisOpTimeout    time.Duration
 }
 
 // Load reads configuration from environment variables, falling back to safe defaults.
@@ -40,8 +51,10 @@ func Load() (Config, error) {
 
 func loadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	cfg := Config{
-		Env:         getString(lookup, "GATEKEEPER_ENV", "development"),
-		GatewayHost: getString(lookup, "GATEWAY_HOST", "0.0.0.0"),
+		Env:           getString(lookup, "GATEKEEPER_ENV", "development"),
+		GatewayHost:   getString(lookup, "GATEWAY_HOST", "0.0.0.0"),
+		RedisAddr:     getString(lookup, "REDIS_ADDR", "localhost:6379"),
+		RedisPassword: getRawString(lookup, "REDIS_PASSWORD", ""),
 	}
 
 	levelStr := getString(lookup, "LOG_LEVEL", "info")
@@ -91,6 +104,43 @@ func loadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 			return Config{}, fmt.Errorf("invalid UPSTREAM_ROUTES: %w", err)
 		}
 		cfg.UpstreamRoutes = routes
+	}
+
+	if cfg.RedisDB, err = getInt(lookup, "REDIS_DB", 0); err != nil {
+		return Config{}, err
+	}
+	if cfg.RedisDB < 0 {
+		return Config{}, fmt.Errorf("invalid REDIS_DB %d: must be non-negative", cfg.RedisDB)
+	}
+
+	if cfg.RedisPoolSize, err = getInt(lookup, "REDIS_POOL_SIZE", 20); err != nil {
+		return Config{}, err
+	}
+	if cfg.RedisPoolSize <= 0 {
+		return Config{}, fmt.Errorf("invalid REDIS_POOL_SIZE %d: must be positive", cfg.RedisPoolSize)
+	}
+
+	if cfg.RedisMinIdleConns, err = getInt(lookup, "REDIS_MIN_IDLE_CONNS", 5); err != nil {
+		return Config{}, err
+	}
+	if cfg.RedisMinIdleConns < 0 {
+		return Config{}, fmt.Errorf("invalid REDIS_MIN_IDLE_CONNS %d: must be non-negative", cfg.RedisMinIdleConns)
+	}
+
+	if cfg.RedisDialTimeout, err = getPositiveDuration(lookup, "REDIS_DIAL_TIMEOUT", 5*time.Second); err != nil {
+		return Config{}, err
+	}
+	if cfg.RedisReadTimeout, err = getPositiveDuration(lookup, "REDIS_READ_TIMEOUT", 3*time.Second); err != nil {
+		return Config{}, err
+	}
+	if cfg.RedisWriteTimeout, err = getPositiveDuration(lookup, "REDIS_WRITE_TIMEOUT", 3*time.Second); err != nil {
+		return Config{}, err
+	}
+	if cfg.RedisPoolTimeout, err = getPositiveDuration(lookup, "REDIS_POOL_TIMEOUT", 4*time.Second); err != nil {
+		return Config{}, err
+	}
+	if cfg.RedisOpTimeout, err = getPositiveDuration(lookup, "REDIS_OP_TIMEOUT", 2*time.Second); err != nil {
+		return Config{}, err
 	}
 
 	return cfg, nil
@@ -143,6 +193,13 @@ func validateHTTPURL(raw string) error {
 func getString(lookup func(string) (string, bool), key, fallback string) string {
 	if val, ok := lookup(key); ok && strings.TrimSpace(val) != "" {
 		return strings.TrimSpace(val)
+	}
+	return fallback
+}
+
+func getRawString(lookup func(string) (string, bool), key, fallback string) string {
+	if val, ok := lookup(key); ok {
+		return val
 	}
 	return fallback
 }
