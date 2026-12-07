@@ -1,0 +1,169 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/Dhruv-ub/gatekeeper/internal/config"
+)
+
+func testConfig() config.Config {
+	return config.Config{
+		Env:                    "test",
+		LogLevel:               slog.LevelInfo,
+		GatewayHost:            "127.0.0.1",
+		GatewayPort:            0,
+		GatewayReadTimeout:     5 * time.Second,
+		GatewayWriteTimeout:    5 * time.Second,
+		GatewayIdleTimeout:     10 * time.Second,
+		GatewayShutdownTimeout: 2 * time.Second,
+	}
+}
+
+func discardLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func TestGatewayEndpoints(t *testing.T) {
+	router := NewRouter(testConfig(), discardLogger())
+
+	tests := []struct {
+		name       string
+		method     string
+		path       string
+		wantStatus int
+		wantFields map[string]string
+	}{
+		{
+			name:       "GET /health",
+			method:     http.MethodGet,
+			path:       "/health",
+			wantStatus: http.StatusOK,
+			wantFields: map[string]string{
+				"status":  "ok",
+				"service": "gatekeeper-gateway",
+			},
+		},
+		{
+			name:       "GET /api/v1/status",
+			method:     http.MethodGet,
+			path:       "/api/v1/status",
+			wantStatus: http.StatusOK,
+			wantFields: map[string]string{
+				"status":  "running",
+				"service": "gatekeeper-gateway",
+				"version": "v1",
+				"env":     "test",
+			},
+		},
+		{
+			name:       "GET /api/v1/test",
+			method:     http.MethodGet,
+			path:       "/api/v1/test",
+			wantStatus: http.StatusOK,
+			wantFields: map[string]string{
+				"message": "gatekeeper gateway is operational",
+			},
+		},
+		{
+			name:       "unknown route returns 404",
+			method:     http.MethodGet,
+			path:       "/api/v1/unknown",
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "disallowed method returns 405",
+			method:     http.MethodPost,
+			path:       "/health",
+			wantStatus: http.StatusMethodNotAllowed,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body: %s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+
+			if len(tc.wantFields) == 0 {
+				return
+			}
+
+			if ct := rec.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
+				t.Errorf("Content-Type = %q, want application/json; charset=utf-8", ct)
+			}
+
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("invalid JSON response: %v", err)
+			}
+			for k, wantVal := range tc.wantFields {
+				if gotVal, ok := body[k].(string); !ok || gotVal != wantVal {
+					t.Errorf("field %q = %v, want %q", k, body[k], wantVal)
+				}
+			}
+		})
+	}
+}
+
+func TestRunGracefulShutdown(t *testing.T) {
+	// Reserve an ephemeral free port so ListenAndServe does not collide.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to allocate free port: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	cfg := testConfig()
+	srv := NewHTTPServer(cfg, NewRouter(cfg, discardLogger()))
+	srv.Addr = addr
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Run(ctx, srv, cfg.GatewayShutdownTimeout, discardLogger())
+	}()
+
+	// Wait briefly until the server accepts connections.
+	client := &http.Client{Timeout: 500 * time.Millisecond}
+	var resp *http.Response
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err = client.Get("http://" + addr + "/health")
+		if err == nil {
+			_ = resp.Body.Close()
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		cancel()
+		t.Fatalf("server did not start accepting requests: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		cancel()
+		t.Fatalf("GET /health status = %d, want 200", resp.StatusCode)
+	}
+
+	cancel()
+	select {
+	case runErr := <-errCh:
+		if runErr != nil {
+			t.Fatalf("Run returned unexpected error on shutdown: %v", runErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not exit within timeout after context cancellation")
+	}
+}
