@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 
+	"github.com/Dhruv-ub/gatekeeper/internal/apikey"
 	"github.com/Dhruv-ub/gatekeeper/internal/config"
 	"github.com/Dhruv-ub/gatekeeper/internal/middleware"
 	"github.com/Dhruv-ub/gatekeeper/internal/proxy"
@@ -28,14 +29,19 @@ type HealthChecker interface {
 
 // Dependencies holds optional runtime dependencies wired into the gateway router.
 type Dependencies struct {
-	RedisHealth HealthChecker
-	RateLimiter ratelimit.PolicyLimiter
+	RedisHealth    HealthChecker
+	PostgresHealth HealthChecker
+	RateLimiter    ratelimit.PolicyLimiter
+	KeyAuth        apikey.Authenticator
 }
 
 // NewRouter builds the Chi router with middleware, rate limiting, built-in endpoints, and proxy routing.
 func NewRouter(cfg config.Config, logger *slog.Logger, deps Dependencies) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if cfg.APIKeyAuthEnabled && deps.KeyAuth == nil {
+		return nil, fmt.Errorf("API key authentication is enabled but no authenticator is configured")
 	}
 
 	proxyRouter, err := proxy.NewRouter(cfg.UpstreamRoutes, cfg.UpstreamURL, cfg.GatewayUpstreamTimeout, logger)
@@ -53,6 +59,9 @@ func NewRouter(cfg config.Config, logger *slog.Logger, deps Dependencies) (http.
 	}
 	r.Use(middleware.RequestLogger(logger))
 	r.Use(chimiddleware.Recoverer)
+	if cfg.APIKeyAuthEnabled {
+		r.Use(middleware.APIKeyAuth(deps.KeyAuth, logger))
+	}
 
 	rateLimitActive := cfg.RateLimitEnabled && deps.RateLimiter != nil
 	if rateLimitActive {
@@ -79,7 +88,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger, deps Dependencies) (http.
 		}))
 	}
 
-	r.Get("/health", handleHealth(cfg.InstanceID, deps.RedisHealth, logger))
+	r.Get("/health", handleHealth(cfg.InstanceID, deps.RedisHealth, deps.PostgresHealth, logger))
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/status", handleStatus(cfg, rateLimitActive, startedAt, logger))
 		r.Get("/test", handleTest(logger))
@@ -148,7 +157,7 @@ func instanceHeaderMiddleware(instanceID string) func(http.Handler) http.Handler
 	}
 }
 
-func handleHealth(instanceID string, redisHealth HealthChecker, logger *slog.Logger) http.HandlerFunc {
+func handleHealth(instanceID string, redisHealth, postgresHealth HealthChecker, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		payload := map[string]any{
 			"status":      "ok",
@@ -157,16 +166,30 @@ func handleHealth(instanceID string, redisHealth HealthChecker, logger *slog.Log
 			"timestamp":   time.Now().UTC().Format(time.RFC3339),
 		}
 		statusCode := http.StatusOK
+		checks := make(map[string]string)
 
 		if redisHealth != nil {
 			if err := redisHealth.HealthCheck(r.Context()); err != nil {
 				logger.Error("redis health check failed", slog.Any("error", err))
 				statusCode = http.StatusServiceUnavailable
 				payload["status"] = "degraded"
-				payload["checks"] = map[string]string{"redis": "unavailable"}
+				checks["redis"] = "unavailable"
 			} else {
-				payload["checks"] = map[string]string{"redis": "ok"}
+				checks["redis"] = "ok"
 			}
+		}
+		if postgresHealth != nil {
+			if err := postgresHealth.HealthCheck(r.Context()); err != nil {
+				logger.Error("PostgreSQL health check failed", slog.Any("error", err))
+				statusCode = http.StatusServiceUnavailable
+				payload["status"] = "degraded"
+				checks["postgres"] = "unavailable"
+			} else {
+				checks["postgres"] = "ok"
+			}
+		}
+		if len(checks) > 0 {
+			payload["checks"] = checks
 		}
 
 		writeJSON(w, statusCode, payload, logger)

@@ -39,6 +39,12 @@ type Config struct {
 	GatewayUpstreamTimeout time.Duration
 	UpstreamURL            string
 	UpstreamRoutes         []RouteConfig
+	PostgresDSN            string
+	APIKeyAuthEnabled      bool
+	APIKeyHashSecret       string
+	AdminHost              string
+	AdminPort              int
+	AdminAPIToken          string
 
 	RedisAddr         string
 	RedisPassword     string
@@ -68,11 +74,15 @@ func Load() (Config, error) {
 
 func loadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	cfg := Config{
-		Env:           getString(lookup, "GATEKEEPER_ENV", "development"),
-		InstanceID:    getString(lookup, "GATEWAY_INSTANCE_ID", defaultInstanceID()),
-		GatewayHost:   getString(lookup, "GATEWAY_HOST", "0.0.0.0"),
-		RedisAddr:     getString(lookup, "REDIS_ADDR", "localhost:6379"),
-		RedisPassword: getRawString(lookup, "REDIS_PASSWORD", ""),
+		Env:              getString(lookup, "GATEKEEPER_ENV", "development"),
+		InstanceID:       getString(lookup, "GATEWAY_INSTANCE_ID", defaultInstanceID()),
+		GatewayHost:      getString(lookup, "GATEWAY_HOST", "0.0.0.0"),
+		RedisAddr:        getString(lookup, "REDIS_ADDR", "localhost:6379"),
+		RedisPassword:    getRawString(lookup, "REDIS_PASSWORD", ""),
+		PostgresDSN:      getString(lookup, "POSTGRES_DSN", ""),
+		APIKeyHashSecret: getRawString(lookup, "API_KEY_HASH_SECRET", ""),
+		AdminHost:        getString(lookup, "ADMIN_HOST", "127.0.0.1"),
+		AdminAPIToken:    getRawString(lookup, "ADMIN_API_TOKEN", ""),
 	}
 
 	levelStr := getString(lookup, "LOG_LEVEL", "info")
@@ -90,6 +100,27 @@ func loadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, fmt.Errorf("invalid GATEWAY_PORT %d: must be between 1 and 65535", port)
 	}
 	cfg.GatewayPort = port
+
+	adminPort, err := getInt(lookup, "ADMIN_PORT", 8081)
+	if err != nil {
+		return Config{}, err
+	}
+	if adminPort < 1 || adminPort > 65535 {
+		return Config{}, fmt.Errorf("invalid ADMIN_PORT %d: must be between 1 and 65535", adminPort)
+	}
+	cfg.AdminPort = adminPort
+
+	if cfg.APIKeyAuthEnabled, err = getBool(lookup, "API_KEY_AUTH_ENABLED", false); err != nil {
+		return Config{}, err
+	}
+	if cfg.APIKeyAuthEnabled {
+		if cfg.PostgresDSN == "" {
+			return Config{}, fmt.Errorf("POSTGRES_DSN is required when API_KEY_AUTH_ENABLED=true")
+		}
+		if len(cfg.APIKeyHashSecret) < 32 {
+			return Config{}, fmt.Errorf("API_KEY_HASH_SECRET must be at least 32 bytes when API_KEY_AUTH_ENABLED=true")
+		}
+	}
 
 	if cfg.GatewayReadTimeout, err = getPositiveDuration(lookup, "GATEWAY_READ_TIMEOUT", 10*time.Second); err != nil {
 		return Config{}, err

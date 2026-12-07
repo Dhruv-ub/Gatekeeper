@@ -12,11 +12,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Dhruv-ub/gatekeeper/internal/apikey"
 	"github.com/Dhruv-ub/gatekeeper/internal/config"
 )
 
 type stubHealthChecker struct {
 	err error
+}
+
+type stubKeyAuthenticator struct{}
+
+func (stubKeyAuthenticator) Authenticate(_ context.Context, token string) (apikey.Principal, error) {
+	if token != "valid-key" {
+		return apikey.Principal{}, apikey.ErrInvalidKey
+	}
+	return apikey.Principal{ID: "test-key"}, nil
 }
 
 func (s stubHealthChecker) HealthCheck(context.Context) error {
@@ -184,6 +194,39 @@ func TestGatewayHealthWithRedisChecker(t *testing.T) {
 			}
 			if body.Checks["redis"] != tc.wantRedisCheck {
 				t.Errorf("checks.redis = %q, want %q", body.Checks["redis"], tc.wantRedisCheck)
+			}
+		})
+	}
+}
+
+func TestGatewayAPIKeyAuthentication(t *testing.T) {
+	cfg := testConfig()
+	cfg.APIKeyAuthEnabled = true
+	router, err := NewRouter(cfg, discardLogger(), Dependencies{KeyAuth: stubKeyAuthenticator{}})
+	if err != nil {
+		t.Fatalf("NewRouter failed: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		path       string
+		apiKey     string
+		wantStatus int
+	}{
+		{name: "health remains public", path: "/health", wantStatus: http.StatusOK},
+		{name: "protected route rejects missing key", path: "/api/v1/test", wantStatus: http.StatusUnauthorized},
+		{name: "protected route rejects invalid key", path: "/api/v1/test", apiKey: "invalid", wantStatus: http.StatusUnauthorized},
+		{name: "protected route accepts valid key", path: "/api/v1/test", apiKey: "valid-key", wantStatus: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			if tc.apiKey != "" {
+				req.Header.Set("X-API-Key", tc.apiKey)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
 			}
 		})
 	}

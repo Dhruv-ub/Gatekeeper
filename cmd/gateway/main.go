@@ -8,9 +8,12 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"github.com/Dhruv-ub/gatekeeper/internal/apikey"
 	"github.com/Dhruv-ub/gatekeeper/internal/config"
 	"github.com/Dhruv-ub/gatekeeper/internal/gateway"
+	"github.com/Dhruv-ub/gatekeeper/internal/postgres"
 	"github.com/Dhruv-ub/gatekeeper/internal/ratelimit"
 	"github.com/Dhruv-ub/gatekeeper/internal/redis"
 )
@@ -69,10 +72,32 @@ func run() error {
 		)
 	}
 
-	router, err := gateway.NewRouter(cfg, logger, gateway.Dependencies{
+	deps := gateway.Dependencies{
 		RedisHealth: redisClient,
 		RateLimiter: limiter,
-	})
+	}
+	if cfg.APIKeyAuthEnabled {
+		dbCtx, cancelDB := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancelDB()
+		postgresPool, err := postgres.Open(dbCtx, cfg.PostgresDSN)
+		if err != nil {
+			return fmt.Errorf("init PostgreSQL: %w", err)
+		}
+		defer postgresPool.Close()
+		if err := postgresPool.Migrate(dbCtx); err != nil {
+			return fmt.Errorf("migrate PostgreSQL: %w", err)
+		}
+
+		keyService, err := apikey.NewService(postgresPool, []byte(cfg.APIKeyHashSecret))
+		if err != nil {
+			return fmt.Errorf("init API key service: %w", err)
+		}
+		deps.PostgresHealth = postgresPool
+		deps.KeyAuth = keyService
+		logger.Info("API key authentication enabled")
+	}
+
+	router, err := gateway.NewRouter(cfg, logger, deps)
 	if err != nil {
 		return fmt.Errorf("init router: %w", err)
 	}

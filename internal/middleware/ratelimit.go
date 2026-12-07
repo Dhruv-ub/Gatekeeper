@@ -59,6 +59,10 @@ func RateLimit(cfg RateLimitConfig) func(http.Handler) http.Handler {
 			if override, ok := cfg.UserPolicies[subject]; ok {
 				policy = override
 			}
+			if principal, ok := principalFromContext(r.Context()); ok {
+				subject = "api_" + principal.ID
+				policy = principal.Policy
+			}
 
 			decision, err := cfg.Limiter.AllowDecision(r.Context(), subject, policy)
 			if err != nil {
@@ -101,8 +105,11 @@ func RateLimit(cfg RateLimitConfig) func(http.Handler) http.Handler {
 	}
 }
 
-// DefaultSubjectExtractor identifies callers via X-User-ID, X-API-Key, or remote IP.
+// DefaultSubjectExtractor identifies authenticated keys before falling back to legacy subjects.
 func DefaultSubjectExtractor(r *http.Request) string {
+	if principal, ok := principalFromContext(r.Context()); ok {
+		return "api_" + principal.ID
+	}
 	if userID := strings.TrimSpace(r.Header.Get("X-User-ID")); userID != "" {
 		return userID
 	}

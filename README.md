@@ -41,6 +41,60 @@ gatekeeper/
    make help
    ```
 
+## API Keys
+
+The admin service creates and revokes API keys. Generated keys contain 256 bits
+of randomness; PostgreSQL stores only an HMAC-SHA-256 digest using
+`API_KEY_HASH_SECRET`. Keep that secret stable and separate from
+`ADMIN_API_TOKEN`: rotating the hash secret invalidates all existing API keys.
+The plaintext key is returned only by the create response.
+
+API-key authentication is opt-in for the gateway. Set
+`API_KEY_AUTH_ENABLED=true` to require an `X-API-Key` on every gateway route
+except `/health`. The gateway requires `POSTGRES_DSN` and a hash secret of at
+least 32 bytes when enabled. Authenticated requests are rate-limited by key ID
+using the key's stored `limit`, `window`, and `burst`; caller-provided
+`X-User-ID` values are ignored and removed before proxying. Revocation is
+checked against PostgreSQL on each request.
+
+For a local Docker Compose setup, generate distinct URL-safe random values and
+put them in `.env`. Also set `POSTGRES_PASSWORD`, a host DSN in `POSTGRES_DSN`,
+and a container-network DSN in `DOCKER_POSTGRES_DSN` (use host `postgres` in
+the latter). For example, `openssl rand -hex 32` produces a suitable value.
+With the default database/user names, the DSNs should be
+`postgres://gatekeeper:<POSTGRES_PASSWORD>@localhost:5432/gatekeeper?sslmode=disable`
+and
+`postgres://gatekeeper:<POSTGRES_PASSWORD>@postgres:5432/gatekeeper?sslmode=disable`,
+respectively.
+Then set `API_KEY_AUTH_ENABLED=true` and start PostgreSQL, the gateway cluster,
+and the admin service:
+
+```bash
+docker compose -f deployments/docker-compose.yml --profile cluster --profile management up -d --build
+```
+
+Create a key; save the returned `api_key` because it cannot be retrieved later:
+
+```bash
+curl -X POST http://localhost:8081/api/v1/keys \
+  -H "Authorization: Bearer $ADMIN_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"example","limit":60,"window":"1m","burst":10}'
+```
+
+Send requests through the gateway with `X-API-Key: <api_key>`, for example:
+
+```bash
+curl http://localhost:8080/api/v1/test -H "X-API-Key: <api_key>"
+```
+
+Revoke a key with `DELETE http://localhost:8081/api/v1/keys/<id>` and the same
+admin bearer token. The management endpoints are protected and the admin service refuses to
+start with a missing or shorter-than-32-byte token. Compose requires an
+explicit PostgreSQL password and binds PostgreSQL and the admin port to host
+loopback. Production deployments should use strong database credentials, keep
+the admin service private, and use TLS when accessing it across a network.
+
 ## Coding Conventions
 
 See [docs/CODING_CONVENTIONS.md](docs/CODING_CONVENTIONS.md) for Go style, package layout, error handling, testing, and Git commit guidelines.
