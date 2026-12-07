@@ -18,6 +18,13 @@ type RouteConfig struct {
 	Target string
 }
 
+// RateLimitPolicyConfig defines a per-user or default rate-limiting policy.
+type RateLimitPolicyConfig struct {
+	Limit  int
+	Window time.Duration
+	Burst  int
+}
+
 // Config holds runtime settings for the Gatekeeper HTTP gateway.
 type Config struct {
 	Env                    string
@@ -42,6 +49,14 @@ type Config struct {
 	RedisWriteTimeout time.Duration
 	RedisPoolTimeout  time.Duration
 	RedisOpTimeout    time.Duration
+
+	RateLimitEnabled       bool
+	RateLimitAlgorithm     string
+	RateLimitDefaultLimit  int
+	RateLimitDefaultWindow time.Duration
+	RateLimitDefaultBurst  int
+	RateLimitFailOpen      bool
+	RateLimitUserPolicies  map[string]RateLimitPolicyConfig
 }
 
 // Load reads configuration from environment variables, falling back to safe defaults.
@@ -143,12 +158,106 @@ func loadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 
+	if cfg.RateLimitEnabled, err = getBool(lookup, "RATE_LIMIT_ENABLED", true); err != nil {
+		return Config{}, err
+	}
+
+	algo := strings.ToLower(getString(lookup, "RATE_LIMIT_ALGORITHM", "token_bucket"))
+	if err := validateAlgorithm(algo); err != nil {
+		return Config{}, err
+	}
+	cfg.RateLimitAlgorithm = algo
+
+	if cfg.RateLimitDefaultLimit, err = getInt(lookup, "RATE_LIMIT_DEFAULT_RPS", 100); err != nil {
+		return Config{}, err
+	}
+	if cfg.RateLimitDefaultLimit <= 0 {
+		return Config{}, fmt.Errorf("invalid RATE_LIMIT_DEFAULT_RPS %d: must be positive", cfg.RateLimitDefaultLimit)
+	}
+
+	if cfg.RateLimitDefaultWindow, err = getPositiveDuration(lookup, "RATE_LIMIT_DEFAULT_WINDOW", time.Second); err != nil {
+		return Config{}, err
+	}
+
+	if cfg.RateLimitDefaultBurst, err = getInt(lookup, "RATE_LIMIT_DEFAULT_BURST", 200); err != nil {
+		return Config{}, err
+	}
+	if cfg.RateLimitDefaultBurst <= 0 {
+		return Config{}, fmt.Errorf("invalid RATE_LIMIT_DEFAULT_BURST %d: must be positive", cfg.RateLimitDefaultBurst)
+	}
+
+	if cfg.RateLimitFailOpen, err = getBool(lookup, "RATE_LIMIT_FAIL_OPEN", true); err != nil {
+		return Config{}, err
+	}
+
+	userPoliciesRaw := getString(lookup, "RATE_LIMIT_USER_POLICIES", "")
+	if userPoliciesRaw != "" {
+		policies, err := parseUserPolicies(userPoliciesRaw)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid RATE_LIMIT_USER_POLICIES: %w", err)
+		}
+		cfg.RateLimitUserPolicies = policies
+	}
+
 	return cfg, nil
 }
 
 // Addr returns the host:port listen address for the gateway server.
 func (c Config) Addr() string {
 	return net.JoinHostPort(c.GatewayHost, strconv.Itoa(c.GatewayPort))
+}
+
+func validateAlgorithm(algo string) error {
+	switch algo {
+	case "fixed_window", "sliding_window", "token_bucket":
+		return nil
+	default:
+		return fmt.Errorf("invalid RATE_LIMIT_ALGORITHM %q: expected fixed_window, sliding_window, or token_bucket", algo)
+	}
+}
+
+func parseUserPolicies(raw string) (map[string]RateLimitPolicyConfig, error) {
+	entries := strings.Split(raw, ",")
+	policies := make(map[string]RateLimitPolicyConfig, len(entries))
+	for _, entry := range entries {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		userID, spec, ok := strings.Cut(entry, "=")
+		if !ok {
+			return nil, fmt.Errorf("policy %q must be formatted as user_id=limit:window[:burst]", entry)
+		}
+		userID = strings.TrimSpace(userID)
+		if userID == "" {
+			return nil, fmt.Errorf("policy %q has empty user ID", entry)
+		}
+		parts := strings.Split(strings.TrimSpace(spec), ":")
+		if len(parts) < 2 || len(parts) > 3 {
+			return nil, fmt.Errorf("policy %q spec %q must be limit:window or limit:window:burst", userID, spec)
+		}
+		limit, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err != nil || limit <= 0 {
+			return nil, fmt.Errorf("policy %q invalid limit %q: must be positive integer", userID, parts[0])
+		}
+		window, err := time.ParseDuration(strings.TrimSpace(parts[1]))
+		if err != nil || window <= 0 {
+			return nil, fmt.Errorf("policy %q invalid window %q: must be positive duration", userID, parts[1])
+		}
+		burst := limit
+		if len(parts) == 3 {
+			burst, err = strconv.Atoi(strings.TrimSpace(parts[2]))
+			if err != nil || burst <= 0 {
+				return nil, fmt.Errorf("policy %q invalid burst %q: must be positive integer", userID, parts[2])
+			}
+		}
+		policies[userID] = RateLimitPolicyConfig{
+			Limit:  limit,
+			Window: window,
+			Burst:  burst,
+		}
+	}
+	return policies, nil
 }
 
 func parseUpstreamRoutes(raw string) ([]RouteConfig, error) {
@@ -212,6 +321,18 @@ func getInt(lookup func(string) (string, bool), key string, fallback int) (int, 
 	parsed, err := strconv.Atoi(strings.TrimSpace(val))
 	if err != nil {
 		return 0, fmt.Errorf("invalid %s %q: %w", key, val, err)
+	}
+	return parsed, nil
+}
+
+func getBool(lookup func(string) (string, bool), key string, fallback bool) (bool, error) {
+	val, ok := lookup(key)
+	if !ok || strings.TrimSpace(val) == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseBool(strings.TrimSpace(val))
+	if err != nil {
+		return false, fmt.Errorf("invalid %s %q: %w", key, val, err)
 	}
 	return parsed, nil
 }

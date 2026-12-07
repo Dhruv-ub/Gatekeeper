@@ -11,6 +11,7 @@ import (
 
 	"github.com/Dhruv-ub/gatekeeper/internal/config"
 	"github.com/Dhruv-ub/gatekeeper/internal/gateway"
+	"github.com/Dhruv-ub/gatekeeper/internal/ratelimit"
 	"github.com/Dhruv-ub/gatekeeper/internal/redis"
 )
 
@@ -49,7 +50,29 @@ func run() error {
 	}
 	cancelPing()
 
-	router, err := gateway.NewRouter(cfg, logger, redisClient)
+	var limiter ratelimit.PolicyLimiter
+	if cfg.RateLimitEnabled {
+		defaultPolicy := ratelimit.Policy{
+			Limit:  cfg.RateLimitDefaultLimit,
+			Window: cfg.RateLimitDefaultWindow,
+			Burst:  cfg.RateLimitDefaultBurst,
+		}
+		limiter, err = ratelimit.NewLimiter(cfg.RateLimitAlgorithm, redisClient, defaultPolicy)
+		if err != nil {
+			return fmt.Errorf("init rate limiter: %w", err)
+		}
+		logger.Info("rate limiter enabled",
+			slog.String("algorithm", limiter.Algorithm()),
+			slog.Int("default_limit", defaultPolicy.Limit),
+			slog.Duration("default_window", defaultPolicy.Window),
+			slog.Int("default_burst", defaultPolicy.EffectiveBurst()),
+		)
+	}
+
+	router, err := gateway.NewRouter(cfg, logger, gateway.Dependencies{
+		RedisHealth: redisClient,
+		RateLimiter: limiter,
+	})
 	if err != nil {
 		return fmt.Errorf("init router: %w", err)
 	}

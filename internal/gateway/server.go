@@ -16,6 +16,7 @@ import (
 	"github.com/Dhruv-ub/gatekeeper/internal/config"
 	"github.com/Dhruv-ub/gatekeeper/internal/middleware"
 	"github.com/Dhruv-ub/gatekeeper/internal/proxy"
+	"github.com/Dhruv-ub/gatekeeper/internal/ratelimit"
 )
 
 const serviceName = "gatekeeper-gateway"
@@ -25,8 +26,14 @@ type HealthChecker interface {
 	HealthCheck(ctx context.Context) error
 }
 
-// NewRouter builds the Chi router with middleware, built-in endpoints, and optional reverse proxy routing.
-func NewRouter(cfg config.Config, logger *slog.Logger, redisHealth HealthChecker) (http.Handler, error) {
+// Dependencies holds optional runtime dependencies wired into the gateway router.
+type Dependencies struct {
+	RedisHealth HealthChecker
+	RateLimiter ratelimit.PolicyLimiter
+}
+
+// NewRouter builds the Chi router with middleware, rate limiting, built-in endpoints, and proxy routing.
+func NewRouter(cfg config.Config, logger *slog.Logger, deps Dependencies) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -44,9 +51,34 @@ func NewRouter(cfg config.Config, logger *slog.Logger, redisHealth HealthChecker
 	r.Use(middleware.RequestLogger(logger))
 	r.Use(chimiddleware.Recoverer)
 
-	r.Get("/health", handleHealth(redisHealth, logger))
+	rateLimitActive := cfg.RateLimitEnabled && deps.RateLimiter != nil
+	if rateLimitActive {
+		defaultPolicy := ratelimit.Policy{
+			Limit:  cfg.RateLimitDefaultLimit,
+			Window: cfg.RateLimitDefaultWindow,
+			Burst:  cfg.RateLimitDefaultBurst,
+		}
+		userPolicies := make(map[string]ratelimit.Policy, len(cfg.RateLimitUserPolicies))
+		for userID, p := range cfg.RateLimitUserPolicies {
+			userPolicies[userID] = ratelimit.Policy{
+				Limit:  p.Limit,
+				Window: p.Window,
+				Burst:  p.Burst,
+			}
+		}
+
+		r.Use(middleware.RateLimit(middleware.RateLimitConfig{
+			Limiter:       deps.RateLimiter,
+			DefaultPolicy: defaultPolicy,
+			UserPolicies:  userPolicies,
+			FailOpen:      cfg.RateLimitFailOpen,
+			Logger:        logger,
+		}))
+	}
+
+	r.Get("/health", handleHealth(deps.RedisHealth, logger))
 	r.Route("/api/v1", func(r chi.Router) {
-		r.Get("/status", handleStatus(cfg.Env, startedAt, logger))
+		r.Get("/status", handleStatus(cfg, rateLimitActive, startedAt, logger))
 		r.Get("/test", handleTest(logger))
 	})
 
@@ -128,14 +160,21 @@ func handleHealth(redisHealth HealthChecker, logger *slog.Logger) http.HandlerFu
 	}
 }
 
-func handleStatus(env string, startedAt time.Time, logger *slog.Logger) http.HandlerFunc {
+func handleStatus(cfg config.Config, rateLimitActive bool, startedAt time.Time, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":  "running",
 			"service": serviceName,
 			"version": "v1",
-			"env":     env,
+			"env":     cfg.Env,
 			"uptime":  time.Since(startedAt).Round(time.Millisecond).String(),
+			"rate_limiting": map[string]any{
+				"enabled":        rateLimitActive,
+				"algorithm":      cfg.RateLimitAlgorithm,
+				"default_limit":  cfg.RateLimitDefaultLimit,
+				"default_window": cfg.RateLimitDefaultWindow.String(),
+				"default_burst":  cfg.RateLimitDefaultBurst,
+			},
 		}, logger)
 	}
 }

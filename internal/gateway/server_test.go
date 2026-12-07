@@ -42,7 +42,7 @@ func discardLogger() *slog.Logger {
 }
 
 func TestGatewayEndpoints(t *testing.T) {
-	router, err := NewRouter(testConfig(), discardLogger(), nil)
+	router, err := NewRouter(testConfig(), discardLogger(), Dependencies{})
 	if err != nil {
 		t.Fatalf("NewRouter returned unexpected error: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestGatewayHealthWithRedisChecker(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			router, err := NewRouter(testConfig(), discardLogger(), tc.checker)
+			router, err := NewRouter(testConfig(), discardLogger(), Dependencies{RedisHealth: tc.checker})
 			if err != nil {
 				t.Fatalf("NewRouter failed: %v", err)
 			}
@@ -196,7 +196,7 @@ func TestRunGracefulShutdown(t *testing.T) {
 	_ = ln.Close()
 
 	cfg := testConfig()
-	router, err := NewRouter(cfg, discardLogger(), nil)
+	router, err := NewRouter(cfg, discardLogger(), Dependencies{})
 	if err != nil {
 		t.Fatalf("NewRouter returned unexpected error: %v", err)
 	}

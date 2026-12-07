@@ -102,7 +102,7 @@ func TestRedisIntegration(t *testing.T) {
 	})
 
 	t.Run("gateway /health reports ok with live Redis", func(t *testing.T) {
-		router, err := gateway.NewRouter(cfg, discardLogger(), client)
+		router, err := gateway.NewRouter(cfg, discardLogger(), gateway.Dependencies{RedisHealth: client})
 		if err != nil {
 			t.Fatalf("gateway.NewRouter failed: %v", err)
 		}
@@ -143,7 +143,7 @@ func TestRedisIntegration(t *testing.T) {
 		}
 		defer badClient.Close()
 
-		router, err := gateway.NewRouter(badCfg, discardLogger(), badClient)
+		router, err := gateway.NewRouter(badCfg, discardLogger(), gateway.Dependencies{RedisHealth: badClient})
 		if err != nil {
 			t.Fatalf("gateway.NewRouter failed: %v", err)
 		}

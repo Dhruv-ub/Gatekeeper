@@ -76,7 +76,7 @@ func TestGatewayReverseProxyIntegration(t *testing.T) {
 		},
 	}
 
-	router, err := gateway.NewRouter(cfg, discardLogger(), nil)
+	router, err := gateway.NewRouter(cfg, discardLogger(), gateway.Dependencies{})
 	if err != nil {
 		t.Fatalf("gateway.NewRouter failed: %v", err)
 	}

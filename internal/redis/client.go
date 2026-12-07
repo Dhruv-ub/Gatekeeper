@@ -144,6 +144,27 @@ func (c *Client) Exists(ctx context.Context, key string) (bool, error) {
 	return count > 0, nil
 }
 
+// EvalScript executes an atomic Lua script (via EVALSHA with automatic EVAL fallback) using bounded timeouts.
+func (c *Client) EvalScript(ctx context.Context, script *goredis.Script, keys []string, args ...any) (any, error) {
+	if script == nil {
+		return nil, fmt.Errorf("redis script cannot be nil")
+	}
+	for _, key := range keys {
+		if err := ValidateKey(key); err != nil {
+			return nil, err
+		}
+	}
+
+	opCtx, cancel := c.withTimeout(ctx)
+	defer cancel()
+
+	res, err := script.Run(opCtx, c.rdb, keys, args...).Result()
+	if err != nil {
+		return nil, fmt.Errorf("redis eval script: %w", err)
+	}
+	return res, nil
+}
+
 // PoolStats returns connection pool metrics for observability and testing.
 func (c *Client) PoolStats() *goredis.PoolStats {
 	return c.rdb.PoolStats()
