@@ -10,7 +10,7 @@
 *.out
 coverage.txt
 coverage.html
-
+agent.md
 # Environment files
 .env
 .env.local

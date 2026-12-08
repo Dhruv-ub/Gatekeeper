@@ -41,6 +41,32 @@ gatekeeper/
    make help
    ```
 
+## Dashboard
+
+Start PostgreSQL, the admin service, and the gateway using the Docker Compose
+instructions below. Then run the dashboard in a separate terminal:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open the local URL printed by Vite and connect with `ADMIN_API_TOKEN`. The
+development server proxies `/admin` to `localhost:8081` and `/gateway` to
+`localhost:8080`. For another deployment, set `VITE_ADMIN_API_URL` and
+`VITE_GATEWAY_API_URL` to the corresponding API base URLs before building.
+The admin token is kept in the current browser tab's session storage. The Go
+services do not currently configure CORS, so production deployments should
+serve the dashboard and APIs behind a same-origin reverse proxy.
+
+The current admin API creates and revokes keys but does not list them, so the
+dashboard inventory only includes keys created in that browser. Per-key rate
+limits are set when a key is created; global defaults are read-only in the UI.
+Request analytics require a metrics endpoint, which the current gateway does
+not expose, so the dashboard shows an explicit unavailable state rather than
+sample data.
+
 ## API Keys
 
 The admin service creates and revokes API keys. Generated keys contain 256 bits
