@@ -376,6 +376,8 @@ a { color: inherit; text-decoration: none; }
   .sidebar { width: 205px; padding-right: 13px; padding-left: 13px; }
   .main-area { margin-left: 205px; }
   .page-content { padding-top: 28px; }
+  .page-heading { align-items: flex-start; flex-direction: column; }
+  .heading-action { align-self: flex-start; }
   .metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .overview-grid { grid-template-columns: 1fr; }
   .activity-card { padding-bottom: 15px; }
@@ -464,4 +466,44 @@ a { color: inherit; text-decoration: none; }
   .metric-label { font-size: 8px; }
   .metric-note { max-width: 115px; line-height: 1.4; }
   .data-table th, .data-table td { padding-right: 7px; padding-left: 7px; }
+}
+
+.eyebrow, .card-kicker { font-size: 10px; letter-spacing: 1px; }
+.nav-heading, .login-side-top, .login-footer, .art-caption, .side-status { font-size: 10px; }
+.nav-soon, .topbar-avatar, .profile-avatar, .live-indicator, .banner-status,
+.banner-link, .welcome-kicker, .status-pill, .overall-pill, .service-status,
+.table-status, .page-count, .auto-refresh, .read-only-label { font-size: 10px; }
+.workspace-copy small, .profile-copy small, .sidebar-health span, .metric-note,
+.quick-copy small, .chart-empty-note > span:last-child, .table-empty > span:last-child,
+.key-name-cell small, .policy-cell small, .date-cell, .notice code, .form-footnote,
+.input-suffix span, .config-copy small, .analytics-empty > span:not(.empty-icon),
+.analytics-footnote, .health-summary-copy p, .service-subtitle, .service-details span,
+.service-details strong, .dependency-name, .dependency-status, .runtime-value span,
+.health-coverage-note { font-size: 11px; }
+.sidebar-health strong, .breadcrumbs, .topbar-date, .button, .select-chip,
+.chart-legend, .quick-copy strong, .text-link, .key-name-cell strong, .policy-cell,
+.table-status, .page-count, .auto-refresh, .notice, .card-description,
+.create-key-form label, .login-form label, .text-input, .form-error, .revoke-button,
+.issued-modal > p, .modal-warning, .policy-hero-copy p, .config-copy strong,
+.readonly-note, .inline-empty, .policy-create-panel > p, .policy-create-foot,
+.code-chip, .service-status, .runtime-value strong { font-size: 12px; }
+.chart-source, .data-table th, .count-pill, .config-row code { font-size: 10px; }
+.chart-empty-note strong, .table-empty strong, .analytics-empty strong { font-size: 12px; }
+.metric-label { font-size: 12px; }
+.activity-footnote { font-size: 11px; }
+.input-suffix span { top: 11px; }
+.policy-hero-detail span, .policy-hero-detail b, .secret-box code, .code-chip { font-size: 11px; }
+.side-index { font-size: 11px; }
+.login-form label { margin-top: 6px; }
+.input-with-action { height: 50px; }
+.input-with-action input { font-size: 14px; }
+.input-action { font-size: 12px; }
+.login-security { font-size: 11px; }
+.login-submit { height: 48px; }
+.overall-pill { letter-spacing: .35px; }
+
+@media (max-width: 390px) {
+  .breadcrumbs { font-size: 11px; }
+  .metric-label { font-size: 10px; }
+  .live-indicator { font-size: 0; }
 }
