@@ -16,6 +16,7 @@ import (
 	"github.com/Dhruv-ub/gatekeeper/internal/apikey"
 	"github.com/Dhruv-ub/gatekeeper/internal/config"
 	"github.com/Dhruv-ub/gatekeeper/internal/middleware"
+	"github.com/Dhruv-ub/gatekeeper/internal/metrics"
 	"github.com/Dhruv-ub/gatekeeper/internal/proxy"
 	"github.com/Dhruv-ub/gatekeeper/internal/ratelimit"
 )
@@ -33,6 +34,7 @@ type Dependencies struct {
 	PostgresHealth HealthChecker
 	RateLimiter    ratelimit.PolicyLimiter
 	KeyAuth        apikey.Authenticator
+	Metrics        *metrics.Metrics
 }
 
 // NewRouter builds the Chi router with middleware, rate limiting, built-in endpoints, and proxy routing.
@@ -50,6 +52,10 @@ func NewRouter(cfg config.Config, logger *slog.Logger, deps Dependencies) (http.
 	}
 
 	startedAt := time.Now().UTC()
+	telemetry := deps.Metrics
+	if telemetry == nil {
+		telemetry = metrics.New(cfg.InstanceID)
+	}
 
 	r := chi.NewRouter()
 	r.Use(chimiddleware.RequestID)
@@ -57,7 +63,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger, deps Dependencies) (http.
 	if cfg.InstanceID != "" {
 		r.Use(instanceHeaderMiddleware(cfg.InstanceID))
 	}
-	r.Use(middleware.RequestLogger(logger))
+	r.Use(middleware.RequestLogger(logger, telemetry))
 	r.Use(chimiddleware.Recoverer)
 	if cfg.APIKeyAuthEnabled {
 		r.Use(middleware.APIKeyAuth(deps.KeyAuth, logger))
@@ -88,7 +94,8 @@ func NewRouter(cfg config.Config, logger *slog.Logger, deps Dependencies) (http.
 		}))
 	}
 
-	r.Get("/health", handleHealth(cfg.InstanceID, deps.RedisHealth, deps.PostgresHealth, logger))
+	r.Get("/health", handleHealth(cfg.InstanceID, deps.RedisHealth, deps.PostgresHealth, telemetry, logger))
+	r.Get("/metrics", telemetry.Handler().ServeHTTP)
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/status", handleStatus(cfg, rateLimitActive, startedAt, logger))
 		r.Get("/test", handleTest(logger))
@@ -157,7 +164,7 @@ func instanceHeaderMiddleware(instanceID string) func(http.Handler) http.Handler
 	}
 }
 
-func handleHealth(instanceID string, redisHealth, postgresHealth HealthChecker, logger *slog.Logger) http.HandlerFunc {
+func handleHealth(instanceID string, redisHealth, postgresHealth HealthChecker, telemetry *metrics.Metrics, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		payload := map[string]any{
 			"status":      "ok",
@@ -169,7 +176,9 @@ func handleHealth(instanceID string, redisHealth, postgresHealth HealthChecker, 
 		checks := make(map[string]string)
 
 		if redisHealth != nil {
-			if err := redisHealth.HealthCheck(r.Context()); err != nil {
+			err := redisHealth.HealthCheck(r.Context())
+			telemetry.ObserveRedisHealthCheck(err == nil)
+			if err != nil {
 				logger.Error("redis health check failed", slog.Any("error", err))
 				statusCode = http.StatusServiceUnavailable
 				payload["status"] = "degraded"

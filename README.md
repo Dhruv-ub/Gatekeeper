@@ -29,9 +29,17 @@ and PostgreSQL services.
 - **Reports service health and configuration.** Gateway health includes the
   availability of configured Redis and PostgreSQL checks. Its status endpoint
   reports runtime information and rate-limit defaults.
+- **Exports live Prometheus metrics.** The gateway exposes request counters by
+  route template, method, and status code; request latency histograms; and a
+  Redis health gauge that is refreshed by a background probe.
+- **Includes an observability stack.** Optional Compose services provision
+  Prometheus and Grafana with a ready-to-use dashboard for request rate, status
+  codes, p50/p95 latency, and Redis health.
 - **Provides a browser dashboard.** The React app includes an overview,
   API-key creation and revocation, rate-limit configuration details, and
-  system-health views. Key policies are selected when creating a key.
+  system-health views. Its Analytics page polls the gateway metrics endpoint
+  every 10 seconds and shows live counters, success rate, HTTP 429s, latency,
+  and request deltas. Key policies are selected when creating a key.
 
 ## Technology
 
@@ -40,7 +48,8 @@ and PostgreSQL services.
 - **Rate limiting:** Redis Lua scripts for atomic distributed decisions.
 - **Dashboard:** React, TypeScript, Vite, Tailwind CSS, React Router,
   TanStack Query, and Recharts.
-- **Local services:** Docker Compose, PostgreSQL, and Redis.
+- **Observability:** Prometheus-compatible exposition, Prometheus, and Grafana.
+- **Local services:** Docker Compose, PostgreSQL, Redis, Prometheus, and Grafana.
 - **Tests:** Go's testing package, `httptest`, race-enabled test runs, and
   integration tests for Redis and PostgreSQL.
 
@@ -53,6 +62,7 @@ Client
   v
 Gateway (Chi / net/http)
   | request ID, real client IP, structured request log, panic recovery
+  | request metrics and Redis health instrumentation
   | optional API-key authentication against PostgreSQL
   | optional rate-limit decision against Redis
   | built-in handler or longest-prefix reverse-proxy route
@@ -60,7 +70,7 @@ Gateway (Chi / net/http)
 Configured upstream service
 ```
 
-When API-key authentication is enabled, `/health` remains publicly accessible;
+When API-key authentication is enabled, `/health` and `/metrics` remain publicly accessible;
 other gateway routes require a valid key. A verified key supplies the identity
 and policy used by the rate limiter. Without API-key authentication, the
 limiter identifies a request using `X-User-ID`, then `X-API-Key`, then the
@@ -83,6 +93,7 @@ Default address: `http://localhost:8080`
 | `GET` | `/health` | Gateway health and configured dependency checks |
 | `GET` | `/api/v1/status` | Runtime environment, uptime, instance, and rate-limit defaults |
 | `GET` | `/api/v1/test` | Simple gateway connectivity response |
+| `GET` | `/metrics` | Prometheus text exposition for gateway and Redis metrics |
 | Any | Configured upstream paths | Reverse-proxy request to the selected upstream |
 
 The optional second Compose gateway is available at `http://localhost:8082`.
@@ -117,12 +128,15 @@ internal/
   config/        Environment-based configuration and validation
   gateway/       Gateway router, handlers, and server lifecycle
   middleware/    Request logging, API-key authentication, rate limiting
+  metrics/       Prometheus-compatible request, latency, and Redis metrics
   postgres/      PostgreSQL pool, key storage, embedded migrations
   proxy/         Upstream URL validation and reverse-proxy routing
   ratelimit/     Fixed-window, sliding-window, and token-bucket algorithms
   redis/         Redis client, health checks, and key helpers
 frontend/        React, TypeScript, and Vite dashboard
 deployments/     Dockerfile and Docker Compose services
+  prometheus/     Prometheus scrape configuration
+  grafana/        Provisioned datasource and dashboard
 tests/           Cross-package integration tests
 docs/            Project coding conventions
 ```
@@ -155,6 +169,7 @@ command again for each secret:
 POSTGRES_PASSWORD=<your-postgres-password>
 ADMIN_API_TOKEN=<your-admin-token>
 API_KEY_HASH_SECRET=<your-api-key-hash-secret>
+GRAFANA_ADMIN_PASSWORD=<your-grafana-password>
 ```
 
 Set the connection strings to use the same password and database credentials:
@@ -182,10 +197,11 @@ authentication. `.env` is ignored by Git; do not commit or share its contents.
 ### 2. Start the backend
 
 The Compose file starts Redis and PostgreSQL, builds both Go services, and
-starts two gateway instances plus the admin API:
+starts two gateway instances plus the admin API. Add the `observability`
+profile to start Prometheus and Grafana with the provisioned dashboard:
 
 ```powershell
-docker compose -f deployments/docker-compose.yml --profile cluster --profile management up -d --build
+docker compose -f deployments/docker-compose.yml --profile cluster --profile management --profile observability up -d --build
 ```
 
 The first build may take a little while as Docker downloads the Go and service
@@ -209,8 +225,10 @@ Invoke-RestMethod http://localhost:8081/health
 ```
 
 The default published ports are gateway `8080`, second gateway `8082`, admin
-API `8081`, Redis `6379`, and PostgreSQL `5432`. Compose binds the admin API
-and PostgreSQL ports to host loopback.
+API `8081`, Redis `6379`, PostgreSQL `5432`, Prometheus `9090`, and Grafana
+`3000`. Compose binds the admin API, PostgreSQL, Prometheus, and Grafana ports
+to host loopback. The Grafana login uses `GRAFANA_ADMIN_USER` and
+`GRAFANA_ADMIN_PASSWORD` from `.env`.
 
 ### 3. Start the dashboard
 
@@ -224,8 +242,14 @@ npm run dev
 
 Open the local URL printed by Vite, usually `http://localhost:5173`. The Vite
 development server proxies `/admin` to port `8081` and `/gateway` to port
-`8080`. On the login screen, enter the exact `ADMIN_API_TOKEN` value from
+`8080`; the Analytics page polls `/gateway/metrics`. On the login screen, enter the exact `ADMIN_API_TOKEN` value from
 `.env`. The token is held in the current browser tab's session storage.
+
+The dashboard's live Analytics page reads the current cumulative counters from
+the gateway. The chart is built from successive 10-second samples, while
+Prometheus retains the full time series for Grafana. For historical queries,
+open Grafana at `http://localhost:3000`; the `Gatekeeper overview` dashboard is
+provisioned automatically.
 
 ### 4. Create and use an API key
 
@@ -323,6 +347,24 @@ include `GATEWAY_READ_TIMEOUT`, `GATEWAY_WRITE_TIMEOUT`,
 `GATEWAY_IDLE_TIMEOUT`, `GATEWAY_SHUTDOWN_TIMEOUT`, and
 `GATEWAY_UPSTREAM_TIMEOUT`.
 
+### Observability
+
+- `/metrics` is a public scrape endpoint so Prometheus can collect it even when
+  API-key authentication is enabled. It deliberately uses route templates and
+  never records raw URLs or API-key identities, preventing unbounded label
+  cardinality and secret leakage.
+- `gatekeeper_gateway_requests_total` is labeled by `instance_id`, method,
+  route, and status code.
+- `gatekeeper_gateway_request_duration_seconds` is a Prometheus histogram
+  labeled by `instance_id`, method, and route.
+- `gatekeeper_redis_health` is `1` for the latest successful Redis probe and
+  `0` after a failed probe. The gateway probes Redis at startup and every 15
+  seconds; `/health` also refreshes the same gauge.
+- Prometheus scrapes both Compose gateway instances every 10 seconds using
+  [deployments/prometheus/prometheus.yml](./deployments/prometheus/prometheus.yml).
+  Grafana is provisioned from
+  [deployments/grafana/dashboards/gatekeeper-overview.json](./deployments/grafana/dashboards/gatekeeper-overview.json).
+
 ## Building and tests
 
 With Go installed, build the Go binaries using:
@@ -358,12 +400,25 @@ npm run build
 
 The build output is written to `frontend/dist`.
 
+To verify metrics manually after the gateway is running:
+
+```powershell
+Invoke-WebRequest http://localhost:8080/metrics | Select-Object -ExpandProperty Content
+Invoke-RestMethod http://localhost:9090/api/v1/targets
+Start-Process http://localhost:3000
+```
+
+Generate traffic and confirm that `gatekeeper_gateway_requests_total` increases,
+the `status_code="200"` and `status_code="429"` series appear as applicable,
+latency `_bucket`, `_sum`, and `_count` samples are present, and
+`gatekeeper_redis_health` is `1`.
+
 ## Stopping services
 
 Stop the Compose services while preserving their named data volumes:
 
 ```powershell
-docker compose -f deployments/docker-compose.yml --profile cluster --profile management down
+docker compose -f deployments/docker-compose.yml --profile cluster --profile management --profile observability down
 ```
 
 Press `Ctrl+C` in the frontend terminal to stop Vite.

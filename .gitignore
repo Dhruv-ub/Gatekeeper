@@ -37,3 +37,7 @@ frontend/.vite/
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Postman (can contain secrets)
+.postman/
+postman/

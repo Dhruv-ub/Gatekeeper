@@ -1,4 +1,4 @@
-import { FormEvent, lazy, ReactNode, Suspense, useState } from "react";
+import { FormEvent, lazy, ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -8,9 +8,11 @@ import {
   Terminal, X, Zap,
 } from "lucide-react";
 import {
-  createKey, getAdminHealth, getGatewayHealth, getGatewayStatus, KnownKey,
+  createKey, getAdminHealth, getGatewayHealth, getGatewayMetrics, getGatewayStatus, KnownKey,
   readKnownKeys, revokeKey,
 } from "./api";
+import type { GatewayMetrics } from "./api";
+import type { TrafficPoint } from "./TrafficChart";
 
 const TrafficChart = lazy(() => import("./TrafficChart"));
 
@@ -146,7 +148,6 @@ function DashboardLayout({ onSignOut }: { onSignOut: () => void }) {
             <NavLink key={path} to={path} end={path === "/"} onClick={() => setMenuOpen(false)}
               className={({ isActive }) => `nav-link ${isActive ? "nav-link-active" : ""}`}>
               <Icon size={17} strokeWidth={1.8} /><span>{label}</span>
-              {label === "Analytics" && <span className="nav-soon">SOON</span>}
             </NavLink>
           ))}
         </nav>
@@ -196,6 +197,7 @@ function OverviewPage() {
   const admin = useQuery({ queryKey: ["health", "admin"], queryFn: getAdminHealth, refetchInterval: 30_000 });
   const gateway = useQuery({ queryKey: ["health", "gateway"], queryFn: getGatewayHealth, refetchInterval: 30_000 });
   const status = useQuery({ queryKey: ["gateway", "status"], queryFn: getGatewayStatus, refetchInterval: 30_000 });
+  const metrics = useQuery({ queryKey: ["gateway", "metrics"], queryFn: getGatewayMetrics, refetchInterval: 10_000 });
   const keys = useQuery({ queryKey: ["keys"], queryFn: readKnownKeys });
   const activeKeys = (keys.data || []).filter((key) => !key.revoked).length;
   return (
@@ -229,11 +231,11 @@ function OverviewPage() {
         <section className="card overview-chart-card">
           <div className="card-heading"><div><span className="card-kicker">TRAFFIC OVERVIEW</span><h3>Request volume</h3></div><span className="select-chip">Last 24 hours <ChevronDown size={14} /></span></div>
           <div className="chart-empty">
-            <Suspense fallback={null}><TrafficChart height={213} /></Suspense>
-            <div className="chart-empty-note"><span className="empty-icon"><Activity size={18} /></span><strong>No request metrics yet</strong>
-              <span>The gateway does not expose a metrics endpoint. Connect Prometheus to populate this chart.</span></div>
+            <Suspense fallback={null}><TrafficChart height={213} data={metrics.data ? [{ time: "now", requests: metrics.data.requestsTotal, rateLimited: metrics.data.statusCodes["429"] || 0 }] : []} /></Suspense>
+            {!metrics.data && <div className="chart-empty-note"><span className="empty-icon"><Activity size={18} /></span><strong>{metrics.isError ? "Metrics unavailable" : "Collecting request metrics"}</strong>
+              <span>{metrics.isError ? metrics.error.message : "The live gateway metrics stream will appear here shortly."}</span></div>}
           </div>
-          <div className="chart-legend"><span><i className="legend-dot legend-green" /> Requests</span><span className="chart-source">SOURCE: PROMETHEUS · NOT CONNECTED</span></div>
+          <div className="chart-legend"><span><i className="legend-dot legend-green" /> Requests</span><span className="chart-source">SOURCE: GATEWAY /METRICS · LIVE</span></div>
         </section>
         <section className="card activity-card">
           <div className="card-heading"><div><span className="card-kicker">YOUR WORKSPACE</span><h3>Quick actions</h3></div><MoreHorizontal size={19} className="muted-icon" /></div>
@@ -435,29 +437,52 @@ function ConfigRow({ icon: Icon, title, description, value, last = false }: { ic
 }
 
 function AnalyticsPage() {
-  const [range, setRange] = useState("24h");
-  const ranges = ["1h", "24h", "7d", "30d"];
+  const metrics = useQuery({ queryKey: ["gateway", "metrics"], queryFn: getGatewayMetrics, refetchInterval: 10_000 });
+  const [series, setSeries] = useState<TrafficPoint[]>([]);
+  const previous = useRef<GatewayMetrics | null>(null);
+
+  useEffect(() => {
+    const current = metrics.data;
+    if (!current) return;
+    const prior = previous.current;
+    previous.current = current;
+    if (!prior) return;
+    setSeries((points) => [...points, {
+      time: new Date(current.sampledAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+      requests: Math.max(0, current.requestsTotal - prior.requestsTotal),
+      rateLimited: Math.max(0, (current.statusCodes["429"] || 0) - (prior.statusCodes["429"] || 0)),
+    }].slice(-36));
+  }, [metrics.data]);
+
+  const total = metrics.data?.requestsTotal || 0;
+  const successful = metrics.data ? Object.entries(metrics.data.statusCodes)
+    .filter(([status]) => Number(status) >= 200 && Number(status) < 400)
+    .reduce((sum, [, value]) => sum + value, 0) : 0;
+  const rateLimited = metrics.data?.statusCodes["429"] || 0;
+  const successRate = total > 0 ? `${((successful / total) * 100).toFixed(1)}%` : "—";
+  const averageLatency = metrics.data && metrics.data.durationCount > 0
+    ? `${((metrics.data.durationSumSeconds / metrics.data.durationCount) * 1000).toFixed(1)} ms` : "—";
   return (
     <>
       <PageHeading eyebrow="OBSERVABILITY" title="Request analytics" description="Understand traffic patterns and keep an eye on how your edge is performing."
-        action={<button className="select-chip range-control" onClick={() => setRange(ranges[(ranges.indexOf(range) + 1) % ranges.length])}>{range === "1h" ? "Last hour" : range === "24h" ? "Last 24 hours" : range === "7d" ? "Last 7 days" : "Last 30 days"} <ChevronDown size={14} /></button>} />
-      <div className="notice notice-info analytics-notice"><span className="notice-icon"><CircleHelp size={16} /></span><span><strong>Metrics aren’t connected yet.</strong> Gatekeeper currently has no request analytics endpoint. Add a Prometheus-compatible metrics source to enable traffic reporting.</span></div>
+        action={<span className="auto-refresh"><span className="refresh-ring" /> Live · refreshes every 10 sec</span>} />
+      <div className={`notice ${metrics.isError ? "notice-error" : "notice-info"} analytics-notice`}><span className="notice-icon"><CircleHelp size={16} /></span><span><strong>{metrics.isError ? "Metrics are unavailable." : "Prometheus-compatible metrics are connected."}</strong> {metrics.isError ? metrics.error.message : `Gateway counters and latency are sampled live. Redis is ${metrics.data?.redisHealthy ? "healthy" : "not yet confirmed healthy"}.`}</span></div>
       <div className="metrics-grid analytics-metrics">
-        <MetricCard label="Total requests" value="—" note="Waiting for metrics source" icon={Activity} tone="green" />
-        <MetricCard label="Success rate" value="—" note="Waiting for metrics source" icon={Check} tone="mint" />
-        <MetricCard label="Rate limited" value="—" note="Waiting for metrics source" icon={Gauge} tone="amber" />
-        <MetricCard label="Avg. latency" value="—" note="Waiting for metrics source" icon={Zap} tone="blue" />
+        <MetricCard label="Total requests" value={metrics.isLoading ? "…" : total.toLocaleString()} note="Since this gateway started" icon={Activity} tone="green" />
+        <MetricCard label="Success rate" value={metrics.isLoading ? "…" : successRate} note="HTTP 2xx and 3xx responses" icon={Check} tone="mint" />
+        <MetricCard label="Rate limited" value={metrics.isLoading ? "…" : rateLimited.toLocaleString()} note="HTTP 429 responses" icon={Gauge} tone="amber" />
+        <MetricCard label="Avg. latency" value={metrics.isLoading ? "…" : averageLatency} note="Observed gateway duration" icon={Zap} tone="blue" />
       </div>
       <section className="card analytics-chart-card">
         <div className="card-heading"><div><span className="card-kicker">REQUEST VOLUME</span><h3>Traffic over time</h3></div><div className="chart-legend chart-legend-top"><span><i className="legend-dot legend-green" /> Requests</span><span><i className="legend-dot legend-amber" /> Rate limited</span></div></div>
         <div className="analytics-chart">
-          <Suspense fallback={null}><TrafficChart height={324} /></Suspense>
-          <div className="analytics-empty"><span className="empty-icon"><Activity size={19} /></span><strong>Waiting for your metrics source</strong>
-            <span>Connect Prometheus or add a gateway metrics endpoint to see request volume, status codes, and latency.</span>
-            <div className="code-chip"><Terminal size={14} /> prometheus /metrics</div></div>
+           <Suspense fallback={null}><TrafficChart height={324} data={series} /></Suspense>
+          {series.length === 0 && <div className="analytics-empty"><span className="empty-icon"><Activity size={19} /></span><strong>{metrics.isError ? "Waiting for a metrics connection" : "Collecting live request samples"}</strong>
+            <span>{metrics.isError ? "Check that the gateway is running and that /metrics is reachable." : "The chart appears after two live samples. Grafana provides the retained historical view."}</span>
+            <div className="code-chip"><Terminal size={14} /> gateway /metrics</div></div>}
         </div>
       </section>
-      <div className="analytics-footnote"><ShieldCheck size={15} /> No sample or estimated metrics are shown. Data will appear when a source is connected.</div>
+      <div className="analytics-footnote"><ShieldCheck size={15} /> Values come from the gateway’s Prometheus exposition endpoint; no sample or estimated metrics are shown.</div>
     </>
   );
 }

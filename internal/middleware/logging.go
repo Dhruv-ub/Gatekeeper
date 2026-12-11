@@ -4,9 +4,13 @@ package middleware
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
+
+	"github.com/Dhruv-ub/gatekeeper/internal/metrics"
 )
 
 type responseRecorder struct {
@@ -40,9 +44,13 @@ func (r *responseRecorder) Unwrap() http.ResponseWriter {
 }
 
 // RequestLogger logs each completed HTTP request with method, path, status, bytes, latency, and request ID.
-func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
+func RequestLogger(logger *slog.Logger, telemetry ...*metrics.Metrics) func(http.Handler) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	var requestMetrics *metrics.Metrics
+	if len(telemetry) > 0 {
+		requestMetrics = telemetry[0]
 	}
 
 	return func(next http.Handler) http.Handler {
@@ -54,6 +62,9 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			}
 
 			next.ServeHTTP(rec, r)
+			if requestMetrics != nil && r.URL.Path != "/metrics" {
+				requestMetrics.ObserveRequest(r.Method, requestRoute(r), rec.status, time.Since(start))
+			}
 
 			latencyMS := float64(time.Since(start).Microseconds()) / 1000.0
 			attrs := []slog.Attr{
@@ -78,4 +89,15 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			logger.LogAttrs(r.Context(), level, "http request", attrs...)
 		})
 	}
+}
+
+func requestRoute(r *http.Request) string {
+	pattern := strings.TrimSpace(chi.RouteContext(r.Context()).RoutePattern())
+	if pattern == "" {
+		return "unmatched"
+	}
+	if pattern == "*" || strings.Contains(pattern, "/*") {
+		return "proxy"
+	}
+	return pattern
 }

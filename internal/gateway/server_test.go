@@ -9,11 +9,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Dhruv-ub/gatekeeper/internal/apikey"
 	"github.com/Dhruv-ub/gatekeeper/internal/config"
+	"github.com/Dhruv-ub/gatekeeper/internal/metrics"
 )
 
 type stubHealthChecker struct {
@@ -140,6 +142,38 @@ func TestGatewayEndpoints(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGatewayMetricsEndpointRecordsStatusCodesAndKeepsScrapePublic(t *testing.T) {
+	cfg := testConfig()
+	cfg.APIKeyAuthEnabled = true
+	telemetry := metrics.New(cfg.InstanceID)
+	router, err := NewRouter(cfg, discardLogger(), Dependencies{
+		KeyAuth: stubKeyAuthenticator{},
+		Metrics: telemetry,
+	})
+	if err != nil {
+		t.Fatalf("NewRouter failed: %v", err)
+	}
+
+	for _, path := range []string{"/api/v1/test", "/api/v1/unknown"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if path == "/api/v1/test" {
+			req.Header.Set("X-API-Key", "valid-key")
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `status_code="200"`) || !strings.Contains(rec.Body.String(), `status_code="401"`) {
+		t.Fatalf("metrics did not record both protected request outcomes:\n%s", rec.Body.String())
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/Dhruv-ub/gatekeeper/internal/apikey"
 	"github.com/Dhruv-ub/gatekeeper/internal/config"
 	"github.com/Dhruv-ub/gatekeeper/internal/gateway"
+	"github.com/Dhruv-ub/gatekeeper/internal/metrics"
 	"github.com/Dhruv-ub/gatekeeper/internal/postgres"
 	"github.com/Dhruv-ub/gatekeeper/internal/ratelimit"
 	"github.com/Dhruv-ub/gatekeeper/internal/redis"
@@ -75,6 +76,7 @@ func run() error {
 	deps := gateway.Dependencies{
 		RedisHealth: redisClient,
 		RateLimiter: limiter,
+		Metrics:     metrics.New(cfg.InstanceID),
 	}
 	if cfg.APIKeyAuthEnabled {
 		dbCtx, cancelDB := context.WithTimeout(context.Background(), 15*time.Second)
@@ -105,6 +107,7 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	metrics.StartRedisHealthProbe(ctx, redisClient, deps.Metrics, 15*time.Second)
 
 	return gateway.Run(ctx, srv, cfg.GatewayShutdownTimeout, logger)
 }

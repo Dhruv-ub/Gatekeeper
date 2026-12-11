@@ -35,7 +35,7 @@ func RateLimit(cfg RateLimitConfig) func(http.Handler) http.Handler {
 
 	skipPaths := cfg.SkipPaths
 	if skipPaths == nil {
-		skipPaths = map[string]bool{"/health": true}
+			skipPaths = map[string]bool{"/health": true, "/metrics": true}
 	}
 
 	extractKey := cfg.KeyExtractor

@@ -22,6 +22,15 @@ export type GatewayStatus = {
   };
 };
 
+export type GatewayMetrics = {
+  requestsTotal: number;
+  statusCodes: Record<string, number>;
+  durationSumSeconds: number;
+  durationCount: number;
+  redisHealthy: boolean;
+  sampledAt: number;
+};
+
 export type KeyPolicy = {
   limit: number;
   window: string;
@@ -83,6 +92,42 @@ export function getGatewayStatus() {
     if (!response.ok) throw new Error(`Gateway status unavailable (${response.status})`);
     return response.json() as Promise<GatewayStatus>;
   });
+}
+
+export async function getGatewayMetrics(): Promise<GatewayMetrics> {
+  const response = await fetch(`${gatewayBase}/metrics`);
+  if (!response.ok) throw new Error(`Gateway metrics unavailable (${response.status})`);
+  return parseGatewayMetrics(await response.text());
+}
+
+function parseGatewayMetrics(text: string): GatewayMetrics {
+  let requestsTotal = 0;
+  let durationSumSeconds = 0;
+  let durationCount = 0;
+  let redisHealthy = false;
+  const statusCodes: Record<string, number> = {};
+
+  for (const line of text.split("\n")) {
+    if (!line || line.startsWith("#")) continue;
+    const match = line.match(/^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)$/);
+    if (!match) continue;
+    const value = Number(match[3]);
+    if (!Number.isFinite(value)) continue;
+    const labels = match[2] || "";
+    if (match[1] === "gatekeeper_gateway_requests_total") {
+      requestsTotal += value;
+      const status = labels.match(/(?:^|,)status_code="([^"]+)"/)?.[1];
+      if (status) statusCodes[status] = (statusCodes[status] || 0) + value;
+    } else if (match[1] === "gatekeeper_gateway_request_duration_seconds_sum") {
+      durationSumSeconds += value;
+    } else if (match[1] === "gatekeeper_gateway_request_duration_seconds_count") {
+      durationCount += value;
+    } else if (match[1] === "gatekeeper_redis_health") {
+      redisHealthy = value >= 1;
+    }
+  }
+
+  return { requestsTotal, statusCodes, durationSumSeconds, durationCount, redisHealthy, sampledAt: Date.now() };
 }
 
 export async function createKey(input: { name: string; limit: number; window: string; burst: number }) {
