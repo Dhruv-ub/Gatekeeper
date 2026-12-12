@@ -276,13 +276,6 @@ tests/                   Cross-package integration tests
 docs/                    Project coding and engineering notes
 ```
 
-## Project documentation
-
-- [Agent instructions](./agent.md) — project objective, engineering rules, and workflow.
-- [Phase 9 load testing](./PHASE_9_LOAD_TESTING.md) — methodology, commands, and empty result tables.
-- [Phase 10 failure handling](./PHASE_10_FAILURE_HANDLING.md) — failure scenarios and resilience tradeoffs.
-- [Environment template](./.env.example) — available runtime settings and defaults.
-
 ## License
 
 Gatekeeper is released under the MIT License. Copyright (c) 2026 Dhruv Kumar Singh.
