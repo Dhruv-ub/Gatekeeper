@@ -46,7 +46,12 @@ func NewRouter(cfg config.Config, logger *slog.Logger, deps Dependencies) (http.
 		return nil, fmt.Errorf("API key authentication is enabled but no authenticator is configured")
 	}
 
-	proxyRouter, err := proxy.NewRouter(cfg.UpstreamRoutes, cfg.UpstreamURL, cfg.GatewayUpstreamTimeout, logger)
+	proxyRouter, err := proxy.NewRouter(cfg.UpstreamRoutes, cfg.UpstreamURL, cfg.GatewayUpstreamTimeout, logger, proxy.CircuitBreakerConfig{
+		Enabled:            cfg.CircuitBreakerEnabled,
+		FailureThreshold:   cfg.CircuitBreakerFailureThreshold,
+		OpenTimeout:        cfg.CircuitBreakerOpenTimeout,
+		HalfOpenMaxRequests: cfg.CircuitBreakerHalfOpenRequests,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("configure upstream proxy router: %w", err)
 	}
@@ -89,6 +94,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger, deps Dependencies) (http.
 			Limiter:       deps.RateLimiter,
 			DefaultPolicy: defaultPolicy,
 			UserPolicies:  userPolicies,
+			FailurePolicy: cfg.RateLimitFailurePolicy,
 			FailOpen:      cfg.RateLimitFailOpen,
 			Logger:        logger,
 		}))
@@ -145,6 +151,9 @@ func Run(ctx context.Context, srv *http.Server, shutdownTimeout time.Duration, l
 		defer cancel()
 
 		if err := srv.Shutdown(shutdownCtx); err != nil {
+			if closeErr := srv.Close(); closeErr != nil {
+				return fmt.Errorf("graceful shutdown: %w; force close: %v", err, closeErr)
+			}
 			return fmt.Errorf("graceful shutdown: %w", err)
 		}
 		if err := <-errCh; err != nil {
@@ -217,6 +226,7 @@ func handleStatus(cfg config.Config, rateLimitActive bool, startedAt time.Time, 
 			"rate_limiting": map[string]any{
 				"enabled":        rateLimitActive,
 				"algorithm":      cfg.RateLimitAlgorithm,
+				"failure_policy": cfg.RateLimitFailurePolicy,
 				"default_limit":  cfg.RateLimitDefaultLimit,
 				"default_window": cfg.RateLimitDefaultWindow.String(),
 				"default_burst":  cfg.RateLimitDefaultBurst,

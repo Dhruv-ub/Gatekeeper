@@ -233,6 +233,39 @@ func TestGatewayHealthWithRedisChecker(t *testing.T) {
 	}
 }
 
+func TestGatewayDownstreamTimeoutReturnsGatewayTimeout(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(200 * time.Millisecond):
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+		}
+	}))
+	defer backend.Close()
+
+	cfg := testConfig()
+	cfg.UpstreamURL = backend.URL
+	cfg.GatewayUpstreamTimeout = 20 * time.Millisecond
+	router, err := NewRouter(cfg, discardLogger(), Dependencies{})
+	if err != nil {
+		t.Fatalf("NewRouter failed: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/downstream", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("status = %d, want 504", rec.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("invalid timeout response: %v", err)
+	}
+	if body["error"] != "gateway_timeout" {
+		t.Errorf("error = %q, want gateway_timeout", body["error"])
+	}
+}
+
 func TestGatewayAPIKeyAuthentication(t *testing.T) {
 	cfg := testConfig()
 	cfg.APIKeyAuthEnabled = true
@@ -318,5 +351,73 @@ func TestRunGracefulShutdown(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Run did not exit within timeout after context cancellation")
+	}
+}
+
+func TestRunGracefulShutdownWaitsForInflightRequest(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(started)
+		<-release
+		w.WriteHeader(http.StatusOK)
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to allocate free port: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	srv := &http.Server{Addr: addr, Handler: handler}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErr := make(chan error, 1)
+	go func() {
+		runErr <- Run(ctx, srv, time.Second, discardLogger())
+	}()
+
+	responseCh := make(chan *http.Response, 1)
+	go func() {
+		response, requestErr := http.Get("http://" + addr + "/in-flight")
+		if requestErr == nil {
+			responseCh <- response
+			return
+		}
+		responseCh <- nil
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight request did not reach handler")
+	}
+
+	cancel()
+	select {
+	case err := <-runErr:
+		t.Fatalf("Run returned before in-flight request completed: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(release)
+	select {
+	case response := <-responseCh:
+		if response == nil {
+			t.Fatal("in-flight request failed")
+		}
+		_ = response.Body.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight request did not complete")
+	}
+
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("Run returned unexpected error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not finish after in-flight request completed")
 	}
 }

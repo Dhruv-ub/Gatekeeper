@@ -31,6 +31,10 @@ func TestLoadFromLookup(t *testing.T) {
 				GatewayIdleTimeout:     60 * time.Second,
 				GatewayShutdownTimeout: 10 * time.Second,
 				GatewayUpstreamTimeout: 10 * time.Second,
+				CircuitBreakerEnabled:          true,
+				CircuitBreakerFailureThreshold: 3,
+				CircuitBreakerOpenTimeout:       10 * time.Second,
+				CircuitBreakerHalfOpenRequests:  1,
 				RedisAddr:              "localhost:6379",
 				RedisPassword:          "",
 				RedisDB:                0,
@@ -47,6 +51,7 @@ func TestLoadFromLookup(t *testing.T) {
 				RateLimitDefaultLimit:  100,
 				RateLimitDefaultWindow: time.Second,
 				RateLimitDefaultBurst:  200,
+				RateLimitFailurePolicy: "fail_open",
 				RateLimitFailOpen:      true,
 			},
 		},
@@ -107,6 +112,10 @@ func TestLoadFromLookup(t *testing.T) {
 				GatewayIdleTimeout:     30 * time.Second,
 				GatewayShutdownTimeout: 3 * time.Second,
 				GatewayUpstreamTimeout: 4 * time.Second,
+				CircuitBreakerEnabled:          true,
+				CircuitBreakerFailureThreshold: 3,
+				CircuitBreakerOpenTimeout:       10 * time.Second,
+				CircuitBreakerHalfOpenRequests:  1,
 				UpstreamURL:            "http://localhost:9000",
 				UpstreamRoutes: []RouteConfig{
 					{Prefix: "/api/v1/users", Target: "http://localhost:9001"},
@@ -128,6 +137,7 @@ func TestLoadFromLookup(t *testing.T) {
 				RateLimitDefaultLimit:  50,
 				RateLimitDefaultWindow: time.Minute,
 				RateLimitDefaultBurst:  75,
+				RateLimitFailurePolicy: "fail_closed",
 				RateLimitFailOpen:      false,
 				RateLimitUserPolicies: map[string]RateLimitPolicyConfig{
 					"user_101": {Limit: 10, Window: time.Minute, Burst: 10},
@@ -215,6 +225,21 @@ func TestLoadFromLookup(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "invalid named Redis failure policy",
+			env:     map[string]string{"RATE_LIMIT_FAILURE_POLICY": "retry"},
+			wantErr: true,
+		},
+		{
+			name:    "non-positive circuit breaker threshold",
+			env:     map[string]string{"CIRCUIT_BREAKER_FAILURE_THRESHOLD": "0"},
+			wantErr: true,
+		},
+		{
+			name:    "non-positive circuit breaker open timeout",
+			env:     map[string]string{"CIRCUIT_BREAKER_OPEN_TIMEOUT": "0s"},
+			wantErr: true,
+		},
+		{
 			name:    "unsupported rate limit algorithm",
 			env:     map[string]string{"RATE_LIMIT_ALGORITHM": "leaky_bucket"},
 			wantErr: true,
@@ -259,5 +284,24 @@ func TestConfigAddr(t *testing.T) {
 	cfg := Config{GatewayHost: "127.0.0.1", GatewayPort: 8080}
 	if got, want := cfg.Addr(), "127.0.0.1:8080"; got != want {
 		t.Fatalf("Addr() = %q, want %q", got, want)
+	}
+}
+
+func TestNamedRateLimitFailurePolicyOverridesLegacySetting(t *testing.T) {
+	lookup := func(key string) (string, bool) {
+		values := map[string]string{
+			"RATE_LIMIT_FAILURE_POLICY": "fail_closed",
+			"RATE_LIMIT_FAIL_OPEN":      "true",
+		}
+		value, ok := values[key]
+		return value, ok
+	}
+
+	cfg, err := loadFromLookup(lookup)
+	if err != nil {
+		t.Fatalf("loadFromLookup returned unexpected error: %v", err)
+	}
+	if cfg.RateLimitFailurePolicy != "fail_closed" || cfg.RateLimitFailOpen {
+		t.Fatalf("named policy was not applied: policy=%q fail_open=%t", cfg.RateLimitFailurePolicy, cfg.RateLimitFailOpen)
 	}
 }

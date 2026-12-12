@@ -225,4 +225,29 @@ func TestRateLimitMiddleware(t *testing.T) {
 			t.Fatalf("fail-closed status = %d, want 503", recClosed.Code)
 		}
 	})
+
+	t.Run("named failure policy takes precedence over legacy boolean", func(t *testing.T) {
+		failingLimiter := &mockPolicyLimiter{
+			algorithm: ratelimit.AlgorithmFixedWindow,
+			fn: func(_ context.Context, _ string, _ ratelimit.Policy) (ratelimit.Decision, error) {
+				return ratelimit.Decision{}, errors.New("redis unavailable")
+			},
+		}
+
+		handler := RateLimit(RateLimitConfig{
+			Limiter:       failingLimiter,
+			DefaultPolicy: defaultPolicy,
+			FailurePolicy: "fail_open",
+			FailOpen:      false,
+			Logger:        discardLogger(),
+		})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/test", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("named fail-open status = %d, want 200", rec.Code)
+		}
+	})
 }

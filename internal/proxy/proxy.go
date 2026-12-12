@@ -34,9 +34,13 @@ type Router struct {
 }
 
 // NewRouter builds a reverse proxy router from prefix routes and an optional default upstream URL.
-func NewRouter(routes []config.RouteConfig, defaultUpstream string, timeout time.Duration, logger *slog.Logger) (*Router, error) {
+func NewRouter(routes []config.RouteConfig, defaultUpstream string, timeout time.Duration, logger *slog.Logger, breakerConfigs ...CircuitBreakerConfig) (*Router, error) {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	breakerConfig := CircuitBreakerConfig{}
+	if len(breakerConfigs) > 0 {
+		breakerConfig = breakerConfigs[0]
 	}
 
 	compiled := make([]routeEntry, 0, len(routes))
@@ -49,7 +53,7 @@ func NewRouter(routes []config.RouteConfig, defaultUpstream string, timeout time
 		}
 		seen[prefix] = struct{}{}
 
-		handler, err := NewUpstreamProxy(rc.Target, timeout, logger)
+		handler, err := NewUpstreamProxy(rc.Target, timeout, logger, breakerConfig)
 		if err != nil {
 			return nil, fmt.Errorf("build proxy for prefix %q: %w", prefix, err)
 		}
@@ -66,7 +70,7 @@ func NewRouter(routes []config.RouteConfig, defaultUpstream string, timeout time
 
 	var defaultHandler http.Handler
 	if strings.TrimSpace(defaultUpstream) != "" {
-		h, err := NewUpstreamProxy(defaultUpstream, timeout, logger)
+		h, err := NewUpstreamProxy(defaultUpstream, timeout, logger, breakerConfig)
 		if err != nil {
 			return nil, fmt.Errorf("build default upstream proxy: %w", err)
 		}
@@ -100,7 +104,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // NewUpstreamProxy creates an httputil.ReverseProxy handler for targetURL with timeout and error handling.
-func NewUpstreamProxy(targetURL string, timeout time.Duration, logger *slog.Logger) (http.Handler, error) {
+func NewUpstreamProxy(targetURL string, timeout time.Duration, logger *slog.Logger, breakerConfigs ...CircuitBreakerConfig) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -140,12 +144,24 @@ func NewUpstreamProxy(targetURL string, timeout time.Duration, logger *slog.Logg
 		},
 		ErrorHandler: upstreamErrorHandler(target.String(), logger),
 	}
+	breakerConfig := CircuitBreakerConfig{}
+	if len(breakerConfigs) > 0 {
+		breakerConfig = breakerConfigs[0]
+	}
+	var breaker *circuitBreaker
+	if breakerConfig.Enabled {
+		breaker = newCircuitBreaker(breakerConfig, logger)
+	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if timeout > 0 {
 			ctx, cancel := context.WithTimeout(r.Context(), timeout)
 			defer cancel()
 			r = r.WithContext(ctx)
+		}
+		if breaker != nil {
+			breaker.serveHTTP(w, r, rp)
+			return
 		}
 		rp.ServeHTTP(w, r)
 	}), nil

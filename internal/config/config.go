@@ -63,8 +63,14 @@ type Config struct {
 	RateLimitDefaultLimit  int
 	RateLimitDefaultWindow time.Duration
 	RateLimitDefaultBurst  int
+	RateLimitFailurePolicy string
 	RateLimitFailOpen      bool
 	RateLimitUserPolicies  map[string]RateLimitPolicyConfig
+
+	CircuitBreakerEnabled           bool
+	CircuitBreakerFailureThreshold  int
+	CircuitBreakerOpenTimeout       time.Duration
+	CircuitBreakerHalfOpenRequests  int
 }
 
 // Load reads configuration from environment variables, falling back to safe defaults.
@@ -136,6 +142,24 @@ func loadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 	}
 	if cfg.GatewayUpstreamTimeout, err = getPositiveDuration(lookup, "GATEWAY_UPSTREAM_TIMEOUT", 10*time.Second); err != nil {
 		return Config{}, err
+	}
+	if cfg.CircuitBreakerEnabled, err = getBool(lookup, "CIRCUIT_BREAKER_ENABLED", true); err != nil {
+		return Config{}, err
+	}
+	if cfg.CircuitBreakerFailureThreshold, err = getInt(lookup, "CIRCUIT_BREAKER_FAILURE_THRESHOLD", 3); err != nil {
+		return Config{}, err
+	}
+	if cfg.CircuitBreakerFailureThreshold <= 0 {
+		return Config{}, fmt.Errorf("invalid CIRCUIT_BREAKER_FAILURE_THRESHOLD %d: must be positive", cfg.CircuitBreakerFailureThreshold)
+	}
+	if cfg.CircuitBreakerOpenTimeout, err = getPositiveDuration(lookup, "CIRCUIT_BREAKER_OPEN_TIMEOUT", 10*time.Second); err != nil {
+		return Config{}, err
+	}
+	if cfg.CircuitBreakerHalfOpenRequests, err = getInt(lookup, "CIRCUIT_BREAKER_HALF_OPEN_REQUESTS", 1); err != nil {
+		return Config{}, err
+	}
+	if cfg.CircuitBreakerHalfOpenRequests <= 0 {
+		return Config{}, fmt.Errorf("invalid CIRCUIT_BREAKER_HALF_OPEN_REQUESTS %d: must be positive", cfg.CircuitBreakerHalfOpenRequests)
 	}
 
 	upstreamURL := getString(lookup, "UPSTREAM_URL", "")
@@ -226,8 +250,23 @@ func loadFromLookup(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, fmt.Errorf("invalid RATE_LIMIT_DEFAULT_BURST %d: must be positive", cfg.RateLimitDefaultBurst)
 	}
 
-	if cfg.RateLimitFailOpen, err = getBool(lookup, "RATE_LIMIT_FAIL_OPEN", true); err != nil {
-		return Config{}, err
+	policyRaw := getString(lookup, "RATE_LIMIT_FAILURE_POLICY", "")
+	if policyRaw == "" {
+		if cfg.RateLimitFailOpen, err = getBool(lookup, "RATE_LIMIT_FAIL_OPEN", true); err != nil {
+			return Config{}, err
+		}
+		if cfg.RateLimitFailOpen {
+			cfg.RateLimitFailurePolicy = "fail_open"
+		} else {
+			cfg.RateLimitFailurePolicy = "fail_closed"
+		}
+	} else {
+		policyRaw = strings.ToLower(strings.TrimSpace(policyRaw))
+		if policyRaw != "fail_open" && policyRaw != "fail_closed" {
+			return Config{}, fmt.Errorf("invalid RATE_LIMIT_FAILURE_POLICY %q: expected fail_open or fail_closed", policyRaw)
+		}
+		cfg.RateLimitFailurePolicy = policyRaw
+		cfg.RateLimitFailOpen = policyRaw == "fail_open"
 	}
 
 	userPoliciesRaw := getString(lookup, "RATE_LIMIT_USER_POLICIES", "")

@@ -20,6 +20,7 @@ type RateLimitConfig struct {
 	Limiter       ratelimit.PolicyLimiter
 	DefaultPolicy ratelimit.Policy
 	UserPolicies  map[string]ratelimit.Policy
+	FailurePolicy string
 	FailOpen      bool
 	SkipPaths     map[string]bool
 	KeyExtractor  func(*http.Request) string
@@ -35,7 +36,7 @@ func RateLimit(cfg RateLimitConfig) func(http.Handler) http.Handler {
 
 	skipPaths := cfg.SkipPaths
 	if skipPaths == nil {
-			skipPaths = map[string]bool{"/health": true, "/metrics": true}
+		skipPaths = map[string]bool{"/health": true, "/metrics": true}
 	}
 
 	extractKey := cfg.KeyExtractor
@@ -72,7 +73,7 @@ func RateLimit(cfg RateLimitConfig) func(http.Handler) http.Handler {
 					slog.String("request_id", chimiddleware.GetReqID(r.Context())),
 					slog.Any("error", err),
 				)
-				if cfg.FailOpen {
+				if failurePolicy(cfg) == "fail_open" {
 					w.Header().Set("X-RateLimit-Bypass", "redis-error")
 					next.ServeHTTP(w, r)
 					return
@@ -102,6 +103,20 @@ func RateLimit(cfg RateLimitConfig) func(http.Handler) http.Handler {
 
 			next.ServeHTTP(w, r)
 		})
+	}
+}
+
+func failurePolicy(cfg RateLimitConfig) string {
+	switch cfg.FailurePolicy {
+	case "fail_open", "fail_closed":
+		return cfg.FailurePolicy
+	case "":
+		if cfg.FailOpen {
+			return "fail_open"
+		}
+		return "fail_closed"
+	default:
+		return "fail_closed"
 	}
 }
 

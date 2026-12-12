@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -252,4 +253,69 @@ func TestUpstreamProxyHeadersAndErrors(t *testing.T) {
 			t.Errorf("error code = %q, want bad_gateway", body["error"])
 		}
 	})
+}
+
+func TestCircuitBreakerOpensAndRecovers(t *testing.T) {
+	var requests int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requestNumber := atomic.AddInt32(&requests, 1)
+		if requestNumber <= 2 {
+			http.Error(w, "upstream failure", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("recovered"))
+	}))
+	defer backend.Close()
+
+	handler, err := NewUpstreamProxy(backend.URL, time.Second, discardLogger(), CircuitBreakerConfig{
+		Enabled:             true,
+		FailureThreshold:    2,
+		OpenTimeout:         50 * time.Millisecond,
+		HalfOpenMaxRequests: 1,
+	})
+	if err != nil {
+		t.Fatalf("NewUpstreamProxy returned error: %v", err)
+	}
+
+	request := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/test", nil))
+		return rec
+	}
+
+	if got := request().Code; got != http.StatusInternalServerError {
+		t.Fatalf("first response = %d, want 500", got)
+	}
+	if got := request().Code; got != http.StatusInternalServerError {
+		t.Fatalf("second response = %d, want 500", got)
+	}
+	openResponse := request()
+	if openResponse.Code != http.StatusServiceUnavailable {
+		t.Fatalf("open-circuit response = %d, want 503", openResponse.Code)
+	}
+	if openResponse.Header().Get("Retry-After") == "" {
+		t.Fatal("open-circuit response did not include Retry-After")
+	}
+	var openBody map[string]string
+	if err := json.Unmarshal(openResponse.Body.Bytes(), &openBody); err != nil {
+		t.Fatalf("invalid open-circuit response: %v", err)
+	}
+	if openBody["error"] != "circuit_breaker_open" {
+		t.Fatalf("open-circuit error = %q, want circuit_breaker_open", openBody["error"])
+	}
+	if atomic.LoadInt32(&requests) != 2 {
+		t.Fatalf("backend requests while open = %d, want 2", atomic.LoadInt32(&requests))
+	}
+
+	time.Sleep(70 * time.Millisecond)
+	if got := request().Code; got != http.StatusOK {
+		t.Fatalf("half-open recovery response = %d, want 200", got)
+	}
+	if got := request().Code; got != http.StatusOK {
+		t.Fatalf("closed-circuit response = %d, want 200", got)
+	}
+	if atomic.LoadInt32(&requests) != 4 {
+		t.Fatalf("backend requests after recovery = %d, want 4", atomic.LoadInt32(&requests))
+	}
 }
