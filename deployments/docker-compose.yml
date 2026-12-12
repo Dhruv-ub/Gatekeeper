@@ -166,6 +166,24 @@ services:
       - "127.0.0.1:3000:3000"
     restart: unless-stopped
 
+  k6:
+    image: grafana/k6:0.54.0
+    profiles: ["loadtest"]
+    depends_on:
+      gateway-1:
+        condition: service_healthy
+      admin:
+        condition: service_healthy
+    environment:
+      ADMIN_URL: http://admin:8081
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:?Set ADMIN_API_TOKEN in .env}
+      TARGET_URLS: ${K6_TARGET_URLS:-http://gateway-1:8080}
+      VUS: ${K6_VUS:-20}
+      DURATION: ${K6_DURATION:-30s}
+    volumes:
+      - ../loadtest:/scripts:ro
+      - ../loadtest/results:/results
+
 volumes:
   redis_data:
   postgres_data:

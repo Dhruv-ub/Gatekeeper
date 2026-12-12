@@ -232,7 +232,7 @@ to host loopback. The Grafana login uses `GRAFANA_ADMIN_USER` and
 
 ### 3. Start the dashboard
 
-In another terminal:
+Start the frontend Vite server from the repository root:
 
 ```powershell
 Set-Location frontend
@@ -400,6 +400,16 @@ npm run build
 
 The build output is written to `frontend/dist`.
 
+## Phase 9 load testing
+
+The reproducible Docker-based k6 suite is documented in
+[PHASE_9_LOAD_TESTING.md](./PHASE_9_LOAD_TESTING.md). It includes throughput
+and atomicity tests, creates all test keys through the admin API, supports all
+three rate-limiting algorithms and one-versus-two gateway targets, and writes
+each run to a timestamped JSON file under `loadtest/results/`. Run it with
+`loadtest/run.ps1` on PowerShell or `bash loadtest/run.sh` on WSL/Linux; k6 is
+provided by the Compose `loadtest` profile.
+
 To verify metrics manually after the gateway is running:
 
 ```powershell
@@ -420,8 +430,6 @@ Stop the Compose services while preserving their named data volumes:
 ```powershell
 docker compose -f deployments/docker-compose.yml --profile cluster --profile management --profile observability down
 ```
-
-Press `Ctrl+C` in the frontend terminal to stop Vite.
 
 ## Development conventions
 

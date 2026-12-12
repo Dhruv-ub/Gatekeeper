@@ -41,3 +41,8 @@ Thumbs.db
 # Postman (can contain secrets)
 .postman/
 postman/
+
+# k6 load-test outputs
+loadtest/results/*.json
+loadtest/results/*.html
+!loadtest/results/.gitkeep
